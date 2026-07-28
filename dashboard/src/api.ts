@@ -44,12 +44,27 @@ export interface AlertEvent {
   sound_class: string;
 }
 
+export interface PairedCamera {
+  camera_id: string;
+  name: string;
+  vendor: string;
+  model: string;
+  x_addr: string;
+  status: 'discovered' | 'pending' | 'paired' | 'failed' | 'degraded';
+}
+
+export type CameraCredentials = {
+  username: string;
+  password: string;
+};
+
 // Config API URL
 const API_URL = import.meta.env.VITE_API_URL || "";
 
 // Local Storage Keys for Sandbox Mode
 const STORAGE_DEVICES = "noise_sentinel_devices";
 const STORAGE_ALERTS = "noise_sentinel_alerts";
+const STORAGE_CAMERAS = "noise_sentinel_cameras";
 
 const DEFAULT_ALERT_CONFIG = {
   alert_enabled: true,
@@ -277,6 +292,63 @@ export const api = {
     }
     const res = await fetch(`${API_URL}/devices/${id}/alerts`);
     return res.json();
+  },
+
+  // 5. Paired Camera registry
+  getCameras: async (deviceId: string): Promise<PairedCamera[]> => {
+    if (!API_URL) {
+      const all = getLocalStorageData<Record<string, PairedCamera[]>>(STORAGE_CAMERAS, {});
+      return all[deviceId] || [];
+    }
+    const res = await fetch(`${API_URL}/devices/${deviceId}/cameras`);
+    return res.json();
+  },
+
+  requestDiscovery: async (deviceId: string): Promise<void> => {
+    if (!API_URL) {
+      // Sandbox: no-op; a real device would receive a command via the config channel.
+      return;
+    }
+    await fetch(`${API_URL}/devices/${deviceId}/cameras/discover`, { method: "POST" });
+  },
+
+  pairCamera: async (
+    deviceId: string,
+    camera: Omit<PairedCamera, 'status'> & CameraCredentials
+  ): Promise<PairedCamera> => {
+    if (!API_URL) {
+      const all = getLocalStorageData<Record<string, PairedCamera[]>>(STORAGE_CAMERAS, {});
+      const devices = all[deviceId] || [];
+      const { username, password, ...metadata } = camera;
+      // Store metadata only; credentials are delivered to the Device via config channel.
+      const pending: PairedCamera = { ...metadata, status: 'pending' };
+      const existing = devices.findIndex(c => c.camera_id === camera.camera_id);
+      if (existing >= 0) {
+        devices[existing] = pending;
+      } else {
+        devices.push(pending);
+      }
+      all[deviceId] = devices;
+      localStorage.setItem(STORAGE_CAMERAS, JSON.stringify(all));
+      return pending;
+    }
+    const res = await fetch(`${API_URL}/devices/${deviceId}/cameras`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: jsonStringify(camera)
+    });
+    return res.json();
+  },
+
+  unpairCamera: async (deviceId: string, cameraId: string): Promise<void> => {
+    if (!API_URL) {
+      const all = getLocalStorageData<Record<string, PairedCamera[]>>(STORAGE_CAMERAS, {});
+      const devices = all[deviceId] || [];
+      all[deviceId] = devices.filter(c => c.camera_id !== cameraId);
+      localStorage.setItem(STORAGE_CAMERAS, JSON.stringify(all));
+      return;
+    }
+    await fetch(`${API_URL}/devices/${deviceId}/cameras/${cameraId}`, { method: "DELETE" });
   }
 };
 

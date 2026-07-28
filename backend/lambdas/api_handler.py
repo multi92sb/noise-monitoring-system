@@ -2,6 +2,7 @@ import os
 import json
 import boto3
 import re
+import time
 from decimal import Decimal
 from boto3.dynamodb.conditions import Key
 
@@ -73,6 +74,41 @@ def lambda_handler(event, context):
         elif path.endswith("/alerts") and http_method == "GET":
             device_id = path_parameters.get('id')
             return get_device_alerts(device_id)
+
+        # Route 5: Camera pairing routes
+        elif path.endswith("/cameras/discover") and http_method == "POST":
+            device_id = path_parameters.get('id')
+            return request_camera_discovery(device_id)
+
+        elif path.endswith("/cameras/discovery-result") and http_method == "POST":
+            device_id = path_parameters.get('id')
+            body = json.loads(event.get('body', '{}'))
+            return receive_discovery_result(device_id, body)
+
+        elif path.endswith("/cameras") and http_method == "GET":
+            device_id = path_parameters.get('id')
+            return get_cameras(device_id)
+
+        elif path.endswith("/cameras") and http_method == "POST":
+            device_id = path_parameters.get('id')
+            body = json.loads(event.get('body', '{}'))
+            return create_camera(device_id, body)
+
+        elif re.match(r"^/devices/[^/]+/cameras/[^/]+/test-connect$", path) and http_method == "POST":
+            device_id = path_parameters.get('id')
+            camera_id = path_parameters.get('cameraId')
+            body = json.loads(event.get('body', '{}'))
+            return report_test_connect(device_id, camera_id, body)
+
+        elif re.match(r"^/devices/[^/]+/cameras/[^/]+$", path) and http_method == "DELETE":
+            device_id = path_parameters.get('id')
+            camera_id = path_parameters.get('cameraId')
+            return delete_camera(device_id, camera_id)
+
+        # Route 6: Device config command polling
+        elif re.match(r"^/devices/[^/]+/commands$", path) and http_method == "GET":
+            device_id = path_parameters.get('id')
+            return get_device_commands(device_id)
 
         # Catch-All
         return build_response(404, {"error": f"Endpoint not found: {http_method} {path}"})
@@ -202,6 +238,183 @@ def normalize_alert(item):
     normalized = dict(item)
     normalized.setdefault("sound_class", "unknown")
     return normalized
+
+# ----------------------------------------------------
+# Paired Camera Registry
+# ----------------------------------------------------
+
+def get_cameras(device_id):
+    """Returns Paired Camera metadata for a device (credentials are never returned)."""
+    if not device_id:
+        return build_response(400, {"error": "Missing device ID"})
+
+    pk = f"DEVICE#{device_id}"
+    response = table.query(
+        KeyConditionExpression=Key('PK').eq(pk) & Key('SK').begins_with("CAMERA#")
+    )
+    cameras = [normalize_camera(item) for item in response.get('Items', [])]
+    return build_response(200, cameras)
+
+def request_camera_discovery(device_id):
+    """Dashboard asks the Device to discover ONVIF cameras on its LAN."""
+    if not device_id:
+        return build_response(400, {"error": "Missing device ID"})
+
+    _put_command(device_id, "discover_cameras", {})
+    return build_response(202, {"status": "discovery_requested", "device_id": device_id})
+
+def receive_discovery_result(device_id, body):
+    """The Device reports cameras it found on the LAN."""
+    if not device_id:
+        return build_response(400, {"error": "Missing device ID"})
+
+    cameras = body.get('cameras', [])
+    if not isinstance(cameras, list):
+        return build_response(400, {"error": "cameras must be an array"})
+
+    pk = f"DEVICE#{device_id}"
+    for camera in cameras:
+        camera_id = camera.get('camera_id')
+        if not camera_id:
+            continue
+        table.put_item(
+            Item={
+                'PK': pk,
+                'SK': f"CAMERA#{camera_id}",
+                'camera_id': camera_id,
+                'name': camera.get('name', 'Unknown Camera'),
+                'vendor': camera.get('vendor', 'unknown'),
+                'model': camera.get('model', ''),
+                'x_addr': camera.get('x_addr', ''),
+                'status': 'discovered'
+            }
+        )
+
+    return build_response(200, {"discovered": len(cameras)})
+
+def create_camera(device_id, body):
+    """Pair a camera: store metadata, queue credentials to the Device via config channel."""
+    if not device_id:
+        return build_response(400, {"error": "Missing device ID"})
+
+    required = ['camera_id', 'name', 'vendor', 'x_addr']
+    missing = [field for field in required if field not in body]
+    if missing:
+        return build_response(400, {"error": f"Missing required fields: {', '.join(missing)}"})
+
+    camera_id = body['camera_id']
+    pk = f"DEVICE#{device_id}"
+
+    # Metadata only — credentials are never persisted in the cloud database
+    table.put_item(
+        Item={
+            'PK': pk,
+            'SK': f"CAMERA#{camera_id}",
+            'camera_id': camera_id,
+            'name': body['name'],
+            'vendor': body['vendor'],
+            'model': body.get('model', ''),
+            'x_addr': body['x_addr'],
+            'status': 'pending'
+        }
+    )
+
+    # Credentials travel over the encrypted device-config channel only
+    _put_command(device_id, "pair_camera", {
+        "camera_id": camera_id,
+        "x_addr": body['x_addr'],
+        "username": body.get('username', ''),
+        "password": body.get('password', '')
+    })
+
+    camera = {
+        "camera_id": camera_id,
+        "name": body['name'],
+        "vendor": body['vendor'],
+        "model": body.get('model', ''),
+        "x_addr": body['x_addr'],
+        "status": "pending"
+    }
+    return build_response(201, camera)
+
+def delete_camera(device_id, camera_id):
+    """Unpair a camera: remove cloud metadata and Device-side credentials."""
+    if not device_id or not camera_id:
+        return build_response(400, {"error": "Missing device ID or camera ID"})
+
+    pk = f"DEVICE#{device_id}"
+    table.delete_item(Key={'PK': pk, 'SK': f"CAMERA#{camera_id}"})
+    _put_command(device_id, "unpair_camera", {"camera_id": camera_id})
+    return build_response(200, {"status": "deleted", "camera_id": camera_id})
+
+def report_test_connect(device_id, camera_id, body):
+    """The Device reports the outcome of a camera test-connect."""
+    if not device_id or not camera_id:
+        return build_response(400, {"error": "Missing device ID or camera ID"})
+
+    pk = f"DEVICE#{device_id}"
+    sk = f"CAMERA#{camera_id}"
+    success = bool(body.get('success', False))
+    status = "paired" if success else "failed"
+
+    table.update_item(
+        Key={'PK': pk, 'SK': sk},
+        UpdateExpression="SET #status = :status, test_connect_reason = :reason",
+        ExpressionAttributeNames={'#status': 'status'},
+        ExpressionAttributeValues={
+            ':status': status,
+            ':reason': str(body.get('reason', ''))
+        }
+    )
+    return build_response(200, {"camera_id": camera_id, "status": status})
+
+def get_device_commands(device_id):
+    """The Device polls pending config commands (e.g., pair_camera, discover_cameras)."""
+    if not device_id:
+        return build_response(400, {"error": "Missing device ID"})
+
+    pk = f"DEVICE#{device_id}"
+    response = table.query(
+        KeyConditionExpression=Key('PK').eq(pk) & Key('SK').begins_with("COMMAND#")
+    )
+    commands = [
+        {
+            "command": item.get("command"),
+            "payload": item.get("payload", "{}"),
+            "timestamp": item.get("SK", "").replace("COMMAND#", "")
+        }
+        for item in response.get('Items', [])
+    ]
+    return build_response(200, commands)
+
+def normalize_camera(item):
+    """Strip internal fields before returning Paired Camera metadata."""
+    normalized = {
+        "camera_id": item.get("camera_id"),
+        "name": item.get("name"),
+        "vendor": item.get("vendor"),
+        "model": item.get("model"),
+        "x_addr": item.get("x_addr"),
+        "status": item.get("status", "unknown")
+    }
+    return normalized
+
+def _put_command(device_id, command, payload):
+    """Write a device-config command item for the Device to poll."""
+    pk = f"DEVICE#{device_id}"
+    sk = f"COMMAND#{int(time.time() * 1000)}"
+    table.put_item(
+        Item={
+            'PK': pk,
+            'SK': sk,
+            'command': command,
+            'payload': json.dumps(payload)
+        }
+    )
+
+# ----------------------------------------------------
+# Device Config Validation
+# ----------------------------------------------------
 
 def validate_device_config(body):
     """

@@ -3,6 +3,7 @@ import { api, Device, TelemetryData, AlertEvent, DeviceUpdate, getEffectiveThres
 import { DeviceGrid } from './components/DeviceGrid';
 import { HistoryChart } from './components/HistoryChart';
 import { AlertSettings } from './components/AlertSettings';
+import { CameraManager } from './components/CameraManager';
 import {
   Building2,
   VolumeX,
@@ -240,7 +241,14 @@ const App: React.FC = () => {
             </div>
           )}
 
-          {/* 5. HISTORICAL ALERT LOGS TABLE */}
+          {/* 5. PAIRED CAMERA MANAGEMENT */}
+          {selectedDevice && (
+            <section>
+              <CameraManager deviceId={selectedDevice.id} />
+            </section>
+          )}
+
+          {/* 6. HISTORICAL ALERT LOGS TABLE */}
           <section className="bg-slate-800 border border-slate-700 rounded-xl p-6">
             <div className="flex justify-between items-center mb-6">
               <div className="flex items-center gap-2">
