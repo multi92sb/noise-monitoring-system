@@ -1,7 +1,7 @@
 import os
 import json
 import boto3
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from boto3.dynamodb.conditions import Key
 
@@ -69,7 +69,13 @@ def lambda_handler(event, context):
     except Exception as e:
         print(f"Error logging event to DynamoDB: {str(e)}")
 
-    # 3. Trigger SMS Alert notification via Amazon SNS if a phone number is registered
+    # 3. Create Event Bookmarks for each paired camera (works with any ONVIF camera)
+    # Footage never enters the cloud; we only store a reference to where/when to look.
+    paired_cameras = get_paired_cameras(device_id)
+    if paired_cameras:
+        create_event_bookmarks(device_id, timestamp, duration_minutes, paired_cameras)
+
+    # 4. Trigger SMS Alert notification via Amazon SNS if a phone number is registered
     if alert_phone:
         message = (
             f"ALERT: Noise Sentinel '{device_name}' detected sustained noise of "
@@ -127,3 +133,63 @@ def coerce_bool(value):
     if isinstance(value, str):
         return value.lower() in ("true", "1", "yes")
     return bool(value)
+
+def get_paired_cameras(device_id):
+    """
+    Returns cameras with status 'paired' for this device.
+    Bookmarks are only created for cameras that have completed test-connect.
+    """
+    try:
+        response = table.query(
+            KeyConditionExpression=Key('PK').eq(f"DEVICE#{device_id}") & Key('SK').begins_with("CAMERA#")
+        )
+        return [c for c in response.get('Items', []) if c.get('status') == 'paired']
+    except Exception as e:
+        print(f"Error querying Paired Cameras for {device_id}: {str(e)}")
+        return []
+
+def create_event_bookmarks(device_id, timestamp, duration_minutes, cameras):
+    """
+    Creates one Event Bookmark per Paired Camera for a Noise Event.
+    The bookmark stores the event time window, camera reference, and
+    instructions for viewing the footage in the customer's own recorder.
+    """
+    try:
+        start_ts = int(timestamp)
+    except (ValueError, TypeError):
+        print(f"Cannot create bookmarks: invalid timestamp {timestamp}")
+        return
+
+    end_ts = start_ts + int(duration_minutes) * 60
+    event_ts = str(timestamp)
+    start_str = datetime.fromtimestamp(start_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+    end_str = datetime.fromtimestamp(end_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+
+    for camera in cameras:
+        camera_id = camera.get('camera_id')
+        if not camera_id:
+            continue
+
+        camera_name = camera.get('name', camera_id)
+        x_addr = camera.get('x_addr', '')
+        instructions = (
+            f"View footage on {camera_name} ({x_addr or 'unknown address'}) "
+            f"between {start_str} and {end_str}."
+        )
+
+        try:
+            table.put_item(
+                Item={
+                    'PK': f"DEVICE#{device_id}",
+                    'SK': f"BOOKMARK#{event_ts}#{camera_id}",
+                    'event_timestamp': event_ts,
+                    'camera_id': camera_id,
+                    'camera_name': camera_name,
+                    'x_addr': x_addr,
+                    'event_start': start_ts,
+                    'event_end': end_ts,
+                    'where_to_view': instructions
+                }
+            )
+        except Exception as e:
+            print(f"Error saving bookmark for {camera_id}: {str(e)}")

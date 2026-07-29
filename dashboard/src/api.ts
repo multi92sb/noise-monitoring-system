@@ -35,6 +35,15 @@ export interface TelemetryData {
   peak_db_array: number[];
 }
 
+export interface EventBookmark {
+  camera_id: string;
+  camera_name: string;
+  x_addr: string;
+  event_start: number;
+  event_end: number;
+  where_to_view: string;
+}
+
 export interface AlertEvent {
   id: string;
   timestamp: number;
@@ -42,7 +51,16 @@ export interface AlertEvent {
   duration_minutes: number;
   threshold_config: number;
   sound_class: string;
+  bookmarks?: EventBookmark[];
 }
+
+export interface AlertFilter {
+  soundClass: string | null;
+  timeStart: string | null;
+  timeEnd: string | null;
+}
+
+export const SOUND_CLASSES = ['crate_banging', 'talking', 'car_engine_starting', 'unknown'] as const;
 
 export interface PairedCamera {
   camera_id: string;
@@ -146,7 +164,17 @@ const INITIAL_MOCK_ALERTS: AlertEvent[] = [
     peak_db: 84.7,
     duration_minutes: 12,
     threshold_config: 75,
-    sound_class: "crate_banging"
+    sound_class: "crate_banging",
+    bookmarks: [
+      {
+        camera_id: "cam-demo-1",
+        camera_name: "Delivery Area",
+        x_addr: "http://192.168.1.42/onvif/device_service",
+        event_start: Math.floor(Date.now() / 1000) - 3600 * 3,
+        event_end: Math.floor(Date.now() / 1000) - 3600 * 3 + 12 * 60,
+        where_to_view: "View footage on Delivery Area (http://192.168.1.42/onvif/device_service) between the timestamps shown above."
+      }
+    ]
   },
   {
     id: "evt-102",
@@ -194,6 +222,27 @@ const normalizeDevice = (device: Device): Device => ({
 const timeToMinutes = (time: string): number => {
   const [hours, minutes] = time.split(":").map(Number);
   return (hours * 60) + minutes;
+};
+
+export const filterAlerts = (alerts: AlertEvent[], filter: AlertFilter): AlertEvent[] => {
+  return alerts.filter(alert => {
+    if (filter.soundClass && alert.sound_class !== filter.soundClass) return false;
+
+    if (filter.timeStart || filter.timeEnd) {
+      const date = new Date(alert.timestamp * 1000);
+      const minutes = date.getHours() * 60 + date.getMinutes();
+
+      if (filter.timeStart) {
+        const startMin = timeToMinutes(filter.timeStart);
+        if (minutes < startMin) return false;
+      }
+      if (filter.timeEnd) {
+        const endMin = timeToMinutes(filter.timeEnd);
+        if (minutes > endMin) return false;
+      }
+    }
+    return true;
+  });
 };
 
 export const api = {

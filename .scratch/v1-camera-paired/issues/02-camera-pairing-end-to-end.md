@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] Discovery initiated from the dashboard returns cameras the Device found on its LAN (firmware host-side tests use a fake ONVIF responder)
-- [ ] Selecting a camera + entering credentials pairs it: metadata appears in the cloud registry; credentials are never persisted in the cloud database
-- [ ] Device test-connects to the camera and reports paired / failed-with-reason; dashboard shows the status
-- [ ] Multiple cameras can pair to one Device; Audio-Only Mode setup has no camera steps
-- [ ] Backend handler tests (pytest, mock JSON) and dashboard Vitest cover the new behaviour
+- [x] Discovery initiated from the dashboard returns cameras the Device found on its LAN (firmware host-side tests use a fake ONVIF responder)
+- [x] Selecting a camera + entering credentials pairs it: metadata appears in the cloud registry; credentials are never persisted in the cloud database
+- [x] Device test-connects to the camera and reports paired / failed-with-reason; dashboard shows the status
+- [x] Multiple cameras can pair to one Device; Audio-Only Mode setup has no camera steps
+- [x] Backend handler tests (pytest, mock JSON) and dashboard Vitest cover the new behaviour

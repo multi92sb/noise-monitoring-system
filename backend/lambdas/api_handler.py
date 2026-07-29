@@ -205,7 +205,8 @@ def get_device_history(device_id, date_str):
 
 def get_device_alerts(device_id):
     """
-    Retrieves historical alert logs associated with a single device.
+    Retrieves historical alert logs associated with a single device,
+    with Event Bookmarks embedded for Complaint Evidence.
     """
     if not device_id:
         return build_response(400, {"error": "Missing device ID"})
@@ -216,6 +217,19 @@ def get_device_alerts(device_id):
         KeyConditionExpression=Key('PK').eq(pk) & Key('SK').begins_with("EVENT#")
     )
     alerts = [normalize_alert(item) for item in response.get('Items', [])]
+
+    # Fetch bookmarks in a single query and attach them to their events.
+    bookmarks_response = table.query(
+        KeyConditionExpression=Key('PK').eq(pk) & Key('SK').begins_with("BOOKMARK#")
+    )
+    bookmarks_by_event = {}
+    for bookmark in bookmarks_response.get('Items', []):
+        event_ts = bookmark.get('event_timestamp')
+        bookmarks_by_event.setdefault(event_ts, []).append(normalize_bookmark(bookmark))
+
+    for alert in alerts:
+        alert['bookmarks'] = bookmarks_by_event.get(str(alert.get('timestamp', '')), [])
+
     return build_response(200, alerts)
 
 def normalize_device(item):
@@ -237,7 +251,22 @@ def normalize_alert(item):
     """
     normalized = dict(item)
     normalized.setdefault("sound_class", "unknown")
+    normalized.setdefault("bookmarks", [])
     return normalized
+
+def normalize_bookmark(item):
+    """
+    Returns a bookmark suitable for dashboard evidence views.
+    No video, no audio, no credentials — only where/when to look.
+    """
+    return {
+        "camera_id": item.get("camera_id"),
+        "camera_name": item.get("camera_name"),
+        "x_addr": item.get("x_addr"),
+        "event_start": item.get("event_start"),
+        "event_end": item.get("event_end"),
+        "where_to_view": item.get("where_to_view")
+    }
 
 # ----------------------------------------------------
 # Paired Camera Registry

@@ -162,6 +162,75 @@ class TestBackendLambdas(unittest.TestCase):
 
     @patch('backend.lambdas.alert_handler.sns')
     @patch('backend.lambdas.alert_handler.table')
+    def test_alert_handler_creates_bookmarks_for_paired_cameras(self, mock_table, mock_sns):
+        """A Noise Event on a camera-paired Device creates one Event Bookmark per paired camera."""
+        mock_table.query.side_effect = [
+            {"Items": [{"name": "Balcony Node", "alert_phone": ""}]},  # device config
+            {
+                "Items": [
+                    {"camera_id": "cam-1", "name": "Delivery Area", "x_addr": "http://192.168.1.42/onvif/device_service", "status": "paired"},
+                    {"camera_id": "cam-2", "name": "Entrance", "x_addr": "http://192.168.1.43/onvif/device_service", "status": "paired"},
+                    {"camera_id": "cam-3", "name": "Pending", "x_addr": "http://192.168.1.44/onvif/device_service", "status": "pending"},
+                ]
+            },  # cameras
+        ]
+        event = {
+            "device_id": "sn-123",
+            "timestamp": 1782849520,
+            "current_db": 88.5,
+            "duration_minutes": 8,
+            "threshold_config": 76.0,
+            "effective_threshold": 65.0,
+            "quiet_hours_active": True,
+            "sound_class": "crate_banging"
+        }
+
+        response = alert_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+
+        # Two bookmarks should be created (only paired cameras)
+        bookmark_calls = [c.kwargs["Item"] for c in mock_table.put_item.call_args_list if c.kwargs["Item"].get("SK", "").startswith("BOOKMARK#")]
+        self.assertEqual(len(bookmark_calls), 2)
+
+        camera_ids = {c["camera_id"] for c in bookmark_calls}
+        self.assertEqual(camera_ids, {"cam-1", "cam-2"})
+
+        # Verify the bookmark structure for the first camera
+        cam1 = next(c for c in bookmark_calls if c["camera_id"] == "cam-1")
+        self.assertEqual(cam1["PK"], "DEVICE#sn-123")
+        self.assertTrue(cam1["SK"].startswith("BOOKMARK#1782849520#cam-1"))
+        self.assertEqual(cam1["event_timestamp"], "1782849520")
+        self.assertEqual(cam1["event_start"], 1782849520)
+        self.assertEqual(cam1["event_end"], 1782849520 + 8 * 60)
+        self.assertIn("Delivery Area", cam1["where_to_view"])
+        self.assertIn("http://192.168.1.42/onvif/device_service", cam1["where_to_view"])
+
+    @patch('backend.lambdas.alert_handler.sns')
+    @patch('backend.lambdas.alert_handler.table')
+    def test_alert_handler_creates_no_bookmarks_for_audio_only_device(self, mock_table, mock_sns):
+        """A Noise Event on an Audio-Only Device (no paired cameras) creates no bookmarks."""
+        mock_table.query.side_effect = [
+            {"Items": [{"name": "Balcony Node", "alert_phone": ""}]},  # device config
+            {"Items": []},  # no cameras
+        ]
+        event = {
+            "device_id": "sn-123",
+            "timestamp": 1782849520,
+            "current_db": 88.5,
+            "duration_minutes": 8,
+            "threshold_config": 76.0,
+            "effective_threshold": 65.0,
+            "quiet_hours_active": True,
+            "sound_class": "crate_banging"
+        }
+
+        alert_handler(event, None)
+
+        bookmark_calls = [c.kwargs["Item"] for c in mock_table.put_item.call_args_list if c.kwargs["Item"].get("SK", "").startswith("BOOKMARK#")]
+        self.assertEqual(len(bookmark_calls), 0)
+
+    @patch('backend.lambdas.alert_handler.sns')
+    @patch('backend.lambdas.alert_handler.table')
     def test_alert_handler_logs_effective_threshold_metadata(self, mock_table, mock_sns):
         mock_table.query.return_value = {
             "Items": [
@@ -303,6 +372,96 @@ class TestBackendLambdas(unittest.TestCase):
         self.assertEqual(len(alerts), 2)
         self.assertEqual(alerts[0]["sound_class"], "talking")
         self.assertEqual(alerts[1]["sound_class"], "unknown")
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_get_alerts_includes_event_bookmarks(self, mock_table):
+        """get_device_alerts embeds Event Bookmarks for each Noise Event."""
+        mock_table.query.side_effect = [
+            {
+                "Items": [
+                    {
+                        "PK": "DEVICE#sn-123",
+                        "SK": "EVENT#1782849520",
+                        "peak_db": Decimal("88.5"),
+                        "duration_minutes": 8,
+                        "threshold_config": Decimal("76.0"),
+                        "sound_class": "crate_banging",
+                        "timestamp": 1782849520
+                    }
+                ]
+            },  # events
+            {
+                "Items": [
+                    {
+                        "PK": "DEVICE#sn-123",
+                        "SK": "BOOKMARK#1782849520#cam-1",
+                        "event_timestamp": "1782849520",
+                        "camera_id": "cam-1",
+                        "camera_name": "Delivery Area",
+                        "x_addr": "http://192.168.1.42/onvif/device_service",
+                        "event_start": 1782849520,
+                        "event_end": 1782849520 + 8 * 60,
+                        "where_to_view": "View footage on Delivery Area between 2026-07-29 12:38:40 UTC and 2026-07-29 12:46:40 UTC."
+                    }
+                ]
+            },  # bookmarks
+        ]
+
+        event = {
+            "path": "/devices/sn-123/alerts",
+            "httpMethod": "GET",
+            "pathParameters": {"id": "sn-123"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+        alerts = json.loads(response["body"])
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(len(alerts[0]["bookmarks"]), 1)
+        self.assertEqual(alerts[0]["bookmarks"][0]["camera_id"], "cam-1")
+        self.assertEqual(alerts[0]["bookmarks"][0]["camera_name"], "Delivery Area")
+        self.assertIn("Delivery Area", alerts[0]["bookmarks"][0]["where_to_view"])
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_get_alerts_defaults_empty_bookmarks(self, mock_table):
+        """Events without bookmarks receive an empty bookmarks array."""
+        mock_table.query.side_effect = [
+            {
+                "Items": [
+                    {
+                        "PK": "DEVICE#sn-123",
+                        "SK": "EVENT#1782849520",
+                        "peak_db": Decimal("88.5"),
+                        "duration_minutes": 8,
+                        "threshold_config": Decimal("76.0"),
+                        "sound_class": "crate_banging",
+                        "timestamp": 1782849520
+                    }
+                ]
+            },  # events
+            {"Items": []},  # no bookmarks
+        ]
+
+        event = {
+            "path": "/devices/sn-123/alerts",
+            "httpMethod": "GET",
+            "pathParameters": {"id": "sn-123"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+        alerts = json.loads(response["body"])
+        self.assertEqual(alerts[0]["bookmarks"], [])
 
     @patch('backend.lambdas.api_handler.table')
     def test_api_handler_get_cameras_returns_paired_cameras(self, mock_table):

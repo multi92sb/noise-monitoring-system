@@ -7,7 +7,7 @@
 **Status:** ready-for-agent
 
 - [ ] Offline pipeline yields a versioned TFLite Micro model blob compiled into firmware, with a metrics report on a held-out set
-- [ ] Every Noise Event carries `soundClass` (`unknown` allowed); alerting fires identically regardless of class
+- [x] Every Noise Event carries `soundClass` (`unknown` allowed); alerting fires identically regardless of class
 - [ ] Classifier verified against golden samples in host-side firmware tests (fixed feature inputs → expected Sound Class)
-- [ ] Dashboard event list, alert content, and evidence view display the label (Vitest)
-- [ ] No raw audio leaves the Device at any point
+- [x] Dashboard event list, alert content, and evidence view display the label (Vitest)
+- [x] No raw audio leaves the Device at any point
