@@ -1,8 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { api, Device, TelemetryData, AlertEvent, DeviceUpdate, getEffectiveThreshold, isQuietHoursActive } from './api';
+import { api, Device, TelemetryData, AlertEvent, AlertFilter, DeviceUpdate, getEffectiveThreshold, isQuietHoursActive, filterAlerts } from './api';
 import { DeviceGrid } from './components/DeviceGrid';
 import { HistoryChart } from './components/HistoryChart';
 import { AlertSettings } from './components/AlertSettings';
+import { CameraManager } from './components/CameraManager';
+import { EvidenceView } from './components/EvidenceView';
+import { AlertFilters } from './components/AlertFilters';
 import {
   Building2,
   VolumeX,
@@ -10,7 +13,8 @@ import {
   Activity,
   HelpCircle,
   BellRing,
-  Clock
+  Clock,
+  Search
 } from 'lucide-react';
 
 const App: React.FC = () => {
@@ -18,7 +22,11 @@ const App: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string>("");
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [alerts, setAlerts] = useState<AlertEvent[]>([]);
+  const [filter, setFilter] = useState<AlertFilter>({ soundClass: null, timeStart: null, timeEnd: null });
+  const [selectedAlert, setSelectedAlert] = useState<AlertEvent | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  const filteredAlerts = filterAlerts(alerts, filter);
 
   // 1. Initial Load: Fetch devices and alerts
   useEffect(() => {
@@ -240,7 +248,14 @@ const App: React.FC = () => {
             </div>
           )}
 
-          {/* 5. HISTORICAL ALERT LOGS TABLE */}
+          {/* 5. PAIRED CAMERA MANAGEMENT */}
+          {selectedDevice && (
+            <section>
+              <CameraManager deviceId={selectedDevice.id} />
+            </section>
+          )}
+
+          {/* 6. HISTORICAL ALERT LOGS TABLE */}
           <section className="bg-slate-800 border border-slate-700 rounded-xl p-6">
             <div className="flex justify-between items-center mb-6">
               <div className="flex items-center gap-2">
@@ -248,8 +263,12 @@ const App: React.FC = () => {
                 <h2 className="text-lg font-semibold text-slate-100">Noise Threshold Alert Events</h2>
               </div>
               <span className="text-xs font-semibold px-2 py-0.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400">
-                Sustained Violations (&gt;10 min)
+                {filteredAlerts.length} of {alerts.length} shown
               </span>
+            </div>
+
+            <div className="mb-6">
+              <AlertFilters filter={filter} onChange={setFilter} />
             </div>
 
             <div className="overflow-x-auto">
@@ -263,17 +282,19 @@ const App: React.FC = () => {
                     <th className="py-3 px-4">Configured Limit</th>
                     <th className="py-3 px-4 text-center">Duration</th>
                     <th className="py-3 px-4 text-right">Max dBA</th>
+                    <th className="py-3 px-4 text-center">Evidence</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {alerts.map((alert) => {
+                  {filteredAlerts.map((alert) => {
                     const alertDate = new Date(alert.timestamp * 1000).toLocaleString();
+                    const hasBookmarks = (alert.bookmarks?.length ?? 0) > 0;
                     return (
                       <tr key={alert.id} className="hover:bg-slate-750 transition-colors">
                         <td className="py-3.5 px-4 font-semibold text-slate-300">{alertDate}</td>
                         <td className="py-3.5 px-4 font-mono text-xs text-sky-400">{alert.id}</td>
                         <td className="py-3.5 px-4">Suite 302 - Balcony</td>
-                        <td className="py-3.5 px-4 text-slate-400">{alert.sound_class}</td>
+                        <td className="py-3.5 px-4 text-slate-400 capitalize">{alert.sound_class.replace(/_/g, ' ')}</td>
                         <td className="py-3.5 px-4 text-slate-400">{alert.threshold_config} dB</td>
                         <td className="py-3.5 px-4 text-center font-semibold text-red-400">
                           <span className="inline-flex items-center gap-1.5">
@@ -282,6 +303,20 @@ const App: React.FC = () => {
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-right text-red-400 font-bold">{alert.peak_db} dB</td>
+                        <td className="py-3.5 px-4 text-center">
+                          <button
+                            onClick={() => setSelectedAlert(alert)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                              hasBookmarks
+                                ? 'bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 border border-sky-500/20'
+                                : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                            }`}
+                            aria-label={`View evidence for ${alert.id}`}
+                          >
+                            <Search className="h-3 w-3" />
+                            {hasBookmarks ? 'View' : 'Details'}
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}
@@ -289,6 +324,10 @@ const App: React.FC = () => {
               </table>
             </div>
           </section>
+
+          {selectedAlert && (
+            <EvidenceView event={selectedAlert} onClose={() => setSelectedAlert(null)} />
+          )}
 
         </div>
       </main>

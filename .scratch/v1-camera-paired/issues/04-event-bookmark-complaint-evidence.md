@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] Noise Event created → one Event Bookmark per Paired Camera with the correct time window and camera reference
-- [ ] Dashboard event detail shows measurements, Sound Class, and bookmark(s) with where-to-view instructions (footage stays in the customer's recorder)
-- [ ] Events are filterable by Sound Class and time of day
-- [ ] Bookmark/evidence projections covered by pytest; evidence view by Vitest
+- [x] Noise Event created → one Event Bookmark per Paired Camera with the correct time window and camera reference
+- [x] Dashboard event detail shows measurements, Sound Class, and bookmark(s) with where-to-view instructions (footage stays in the customer's recorder)
+- [x] Events are filterable by Sound Class and time of day
+- [x] Bookmark/evidence projections covered by pytest; evidence view by Vitest

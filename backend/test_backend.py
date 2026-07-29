@@ -162,6 +162,75 @@ class TestBackendLambdas(unittest.TestCase):
 
     @patch('backend.lambdas.alert_handler.sns')
     @patch('backend.lambdas.alert_handler.table')
+    def test_alert_handler_creates_bookmarks_for_paired_cameras(self, mock_table, mock_sns):
+        """A Noise Event on a camera-paired Device creates one Event Bookmark per paired camera."""
+        mock_table.query.side_effect = [
+            {"Items": [{"name": "Balcony Node", "alert_phone": ""}]},  # device config
+            {
+                "Items": [
+                    {"camera_id": "cam-1", "name": "Delivery Area", "x_addr": "http://192.168.1.42/onvif/device_service", "status": "paired"},
+                    {"camera_id": "cam-2", "name": "Entrance", "x_addr": "http://192.168.1.43/onvif/device_service", "status": "paired"},
+                    {"camera_id": "cam-3", "name": "Pending", "x_addr": "http://192.168.1.44/onvif/device_service", "status": "pending"},
+                ]
+            },  # cameras
+        ]
+        event = {
+            "device_id": "sn-123",
+            "timestamp": 1782849520,
+            "current_db": 88.5,
+            "duration_minutes": 8,
+            "threshold_config": 76.0,
+            "effective_threshold": 65.0,
+            "quiet_hours_active": True,
+            "sound_class": "crate_banging"
+        }
+
+        response = alert_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+
+        # Two bookmarks should be created (only paired cameras)
+        bookmark_calls = [c.kwargs["Item"] for c in mock_table.put_item.call_args_list if c.kwargs["Item"].get("SK", "").startswith("BOOKMARK#")]
+        self.assertEqual(len(bookmark_calls), 2)
+
+        camera_ids = {c["camera_id"] for c in bookmark_calls}
+        self.assertEqual(camera_ids, {"cam-1", "cam-2"})
+
+        # Verify the bookmark structure for the first camera
+        cam1 = next(c for c in bookmark_calls if c["camera_id"] == "cam-1")
+        self.assertEqual(cam1["PK"], "DEVICE#sn-123")
+        self.assertTrue(cam1["SK"].startswith("BOOKMARK#1782849520#cam-1"))
+        self.assertEqual(cam1["event_timestamp"], "1782849520")
+        self.assertEqual(cam1["event_start"], 1782849520)
+        self.assertEqual(cam1["event_end"], 1782849520 + 8 * 60)
+        self.assertIn("Delivery Area", cam1["where_to_view"])
+        self.assertIn("http://192.168.1.42/onvif/device_service", cam1["where_to_view"])
+
+    @patch('backend.lambdas.alert_handler.sns')
+    @patch('backend.lambdas.alert_handler.table')
+    def test_alert_handler_creates_no_bookmarks_for_audio_only_device(self, mock_table, mock_sns):
+        """A Noise Event on an Audio-Only Device (no paired cameras) creates no bookmarks."""
+        mock_table.query.side_effect = [
+            {"Items": [{"name": "Balcony Node", "alert_phone": ""}]},  # device config
+            {"Items": []},  # no cameras
+        ]
+        event = {
+            "device_id": "sn-123",
+            "timestamp": 1782849520,
+            "current_db": 88.5,
+            "duration_minutes": 8,
+            "threshold_config": 76.0,
+            "effective_threshold": 65.0,
+            "quiet_hours_active": True,
+            "sound_class": "crate_banging"
+        }
+
+        alert_handler(event, None)
+
+        bookmark_calls = [c.kwargs["Item"] for c in mock_table.put_item.call_args_list if c.kwargs["Item"].get("SK", "").startswith("BOOKMARK#")]
+        self.assertEqual(len(bookmark_calls), 0)
+
+    @patch('backend.lambdas.alert_handler.sns')
+    @patch('backend.lambdas.alert_handler.table')
     def test_alert_handler_logs_effective_threshold_metadata(self, mock_table, mock_sns):
         mock_table.query.return_value = {
             "Items": [
@@ -303,6 +372,310 @@ class TestBackendLambdas(unittest.TestCase):
         self.assertEqual(len(alerts), 2)
         self.assertEqual(alerts[0]["sound_class"], "talking")
         self.assertEqual(alerts[1]["sound_class"], "unknown")
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_get_alerts_includes_event_bookmarks(self, mock_table):
+        """get_device_alerts embeds Event Bookmarks for each Noise Event."""
+        mock_table.query.side_effect = [
+            {
+                "Items": [
+                    {
+                        "PK": "DEVICE#sn-123",
+                        "SK": "EVENT#1782849520",
+                        "peak_db": Decimal("88.5"),
+                        "duration_minutes": 8,
+                        "threshold_config": Decimal("76.0"),
+                        "sound_class": "crate_banging",
+                        "timestamp": 1782849520
+                    }
+                ]
+            },  # events
+            {
+                "Items": [
+                    {
+                        "PK": "DEVICE#sn-123",
+                        "SK": "BOOKMARK#1782849520#cam-1",
+                        "event_timestamp": "1782849520",
+                        "camera_id": "cam-1",
+                        "camera_name": "Delivery Area",
+                        "x_addr": "http://192.168.1.42/onvif/device_service",
+                        "event_start": 1782849520,
+                        "event_end": 1782849520 + 8 * 60,
+                        "where_to_view": "View footage on Delivery Area between 2026-07-29 12:38:40 UTC and 2026-07-29 12:46:40 UTC."
+                    }
+                ]
+            },  # bookmarks
+        ]
+
+        event = {
+            "path": "/devices/sn-123/alerts",
+            "httpMethod": "GET",
+            "pathParameters": {"id": "sn-123"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+        alerts = json.loads(response["body"])
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(len(alerts[0]["bookmarks"]), 1)
+        self.assertEqual(alerts[0]["bookmarks"][0]["camera_id"], "cam-1")
+        self.assertEqual(alerts[0]["bookmarks"][0]["camera_name"], "Delivery Area")
+        self.assertIn("Delivery Area", alerts[0]["bookmarks"][0]["where_to_view"])
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_get_alerts_defaults_empty_bookmarks(self, mock_table):
+        """Events without bookmarks receive an empty bookmarks array."""
+        mock_table.query.side_effect = [
+            {
+                "Items": [
+                    {
+                        "PK": "DEVICE#sn-123",
+                        "SK": "EVENT#1782849520",
+                        "peak_db": Decimal("88.5"),
+                        "duration_minutes": 8,
+                        "threshold_config": Decimal("76.0"),
+                        "sound_class": "crate_banging",
+                        "timestamp": 1782849520
+                    }
+                ]
+            },  # events
+            {"Items": []},  # no bookmarks
+        ]
+
+        event = {
+            "path": "/devices/sn-123/alerts",
+            "httpMethod": "GET",
+            "pathParameters": {"id": "sn-123"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+        alerts = json.loads(response["body"])
+        self.assertEqual(alerts[0]["bookmarks"], [])
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_get_cameras_returns_paired_cameras(self, mock_table):
+        """GET /devices/{id}/cameras returns Paired Camera metadata only (no credentials)."""
+        mock_table.query.return_value = {
+            "Items": [
+                {
+                    "PK": "DEVICE#sn-123",
+                    "SK": "CAMERA#cam-1",
+                    "camera_id": "cam-1",
+                    "name": "Delivery Area",
+                    "vendor": "Hikvision",
+                    "model": "DS-2CD2347G2-LU",
+                    "x_addr": "http://192.168.1.42/onvif/device_service",
+                    "status": "paired"
+                }
+            ]
+        }
+
+        event = {
+            "path": "/devices/sn-123/cameras",
+            "httpMethod": "GET",
+            "pathParameters": {"id": "sn-123"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+        cameras = json.loads(response["body"])
+        self.assertEqual(len(cameras), 1)
+        self.assertEqual(cameras[0]["camera_id"], "cam-1")
+        self.assertEqual(cameras[0]["status"], "paired")
+        self.assertNotIn("username", cameras[0])
+        self.assertNotIn("password", cameras[0])
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_request_discovery_creates_command(self, mock_table):
+        """POST /devices/{id}/cameras/discover queues a device-side discovery command."""
+        event = {
+            "path": "/devices/sn-123/cameras/discover",
+            "httpMethod": "POST",
+            "pathParameters": {"id": "sn-123"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 202)
+
+        put_item = mock_table.put_item.call_args.kwargs["Item"]
+        self.assertEqual(put_item["PK"], "DEVICE#sn-123")
+        self.assertTrue(put_item["SK"].startswith("COMMAND#"))
+        self.assertEqual(put_item["command"], "discover_cameras")
+        self.assertIn("payload", put_item)
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_create_camera_stores_metadata_not_credentials(self, mock_table):
+        """Pairing stores camera metadata in DynamoDB and credentials only in a device command."""
+        event = {
+            "path": "/devices/sn-123/cameras",
+            "httpMethod": "POST",
+            "pathParameters": {"id": "sn-123"},
+            "body": json.dumps({
+                "camera_id": "cam-1",
+                "name": "Delivery Area",
+                "vendor": "Hikvision",
+                "model": "DS-2CD2347G2-LU",
+                "x_addr": "http://192.168.1.42/onvif/device_service",
+                "username": "admin",
+                "password": "secret123"
+            }),
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 201)
+
+        calls = [call.kwargs["Item"] for call in mock_table.put_item.call_args_list]
+        camera_items = [c for c in calls if c.get("SK", "").startswith("CAMERA#")]
+        command_items = [c for c in calls if c.get("SK", "").startswith("COMMAND#")]
+
+        self.assertEqual(len(camera_items), 1)
+        camera = camera_items[0]
+        self.assertEqual(camera["camera_id"], "cam-1")
+        self.assertEqual(camera["status"], "pending")
+        self.assertNotIn("username", camera)
+        self.assertNotIn("password", camera)
+
+        self.assertEqual(len(command_items), 1)
+        command = command_items[0]
+        payload = json.loads(command["payload"])
+        self.assertEqual(payload["camera_id"], "cam-1")
+        self.assertEqual(payload["username"], "admin")
+        self.assertEqual(payload["password"], "secret123")
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_delete_camera_removes_metadata(self, mock_table):
+        """DELETE /devices/{id}/cameras/{cameraId} removes the camera registry item."""
+        event = {
+            "path": "/devices/sn-123/cameras/cam-1",
+            "httpMethod": "DELETE",
+            "pathParameters": {"id": "sn-123", "cameraId": "cam-1"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+
+        delete_key = mock_table.delete_item.call_args.kwargs["Key"]
+        self.assertEqual(delete_key["PK"], "DEVICE#sn-123")
+        self.assertEqual(delete_key["SK"], "CAMERA#cam-1")
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_device_reports_discovery_result(self, mock_table):
+        """The Device posts discovered cameras; backend stores them as discovered metadata."""
+        event = {
+            "path": "/devices/sn-123/cameras/discovery-result",
+            "httpMethod": "POST",
+            "pathParameters": {"id": "sn-123"},
+            "body": json.dumps({
+                "cameras": [
+                    {
+                        "camera_id": "cam-onvif-1",
+                        "name": "ONVIF Camera 1",
+                        "vendor": "Hikvision",
+                        "model": "DS-2CD2347G2-LU",
+                        "x_addr": "http://192.168.1.42/onvif/device_service"
+                    }
+                ]
+            }),
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+
+        put_item = mock_table.put_item.call_args.kwargs["Item"]
+        self.assertEqual(put_item["PK"], "DEVICE#sn-123")
+        self.assertEqual(put_item["SK"], "CAMERA#cam-onvif-1")
+        self.assertEqual(put_item["status"], "discovered")
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_device_reports_test_connect_result(self, mock_table):
+        """The Device reports test-connect outcome; backend updates camera status."""
+        event = {
+            "path": "/devices/sn-123/cameras/cam-1/test-connect",
+            "httpMethod": "POST",
+            "pathParameters": {"id": "sn-123", "cameraId": "cam-1"},
+            "body": json.dumps({"success": True, "reason": ""}),
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+
+        update_args = mock_table.update_item.call_args.kwargs
+        self.assertEqual(update_args["Key"]["PK"], "DEVICE#sn-123")
+        self.assertEqual(update_args["Key"]["SK"], "CAMERA#cam-1")
+        values = update_args["ExpressionAttributeValues"]
+        self.assertEqual(values[":status"], "paired")
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_get_device_commands(self, mock_table):
+        """GET /devices/{id}/commands lets the Device poll pending commands."""
+        mock_table.query.return_value = {
+            "Items": [
+                {
+                    "PK": "DEVICE#sn-123",
+                    "SK": "COMMAND#1782849520000",
+                    "command": "pair_camera",
+                    "payload": json.dumps({"camera_id": "cam-1", "username": "admin"})
+                }
+            ]
+        }
+
+        event = {
+            "path": "/devices/sn-123/commands",
+            "httpMethod": "GET",
+            "pathParameters": {"id": "sn-123"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+        commands = json.loads(response["body"])
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0]["command"], "pair_camera")
 
 if __name__ == "__main__":
     unittest.main()
