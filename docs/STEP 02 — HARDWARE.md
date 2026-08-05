@@ -1,7 +1,7 @@
 # STEP 02 — HARDWARE.md
 
 ## Hardware Specifications
-To fit our €5,000 budget and minimize time-to-market, the MVP uses 100% Commercial Off-The-Shelf (COTS) components. This avoids custom PCB layout cycles and regulatory certification hurdles for initial testing.
+To fit our €5,000 budget and minimize time-to-market, the MVP uses 100% Commercial Off-The-Shelf (COTS) components. This avoids custom PCB layout cycles and regulatory certification hurdles for initial testing. The Device itself stays audio-only; cameras and speakers are customer-owned network accessories that are paired with the Device.
 
 | Component | Specification | Estimated Cost (EUR) | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -11,6 +11,15 @@ To fit our €5,000 budget and minimize time-to-market, the MVP uses 100% Commer
 | **Enclosure** | IP55 ABS Plastic Electrical Junction Box | €3.00 | Protects electronics, provides pre-drilled look. |
 | **Misc** | Connecting wires, hot glue, mounting tape | €1.00 | Mechanical assembly. |
 | **Total BOM** | | **€23.00** | Cost per device at low volume. |
+
+## Optional Paired Accessories
+
+| Accessory | Specification | Est. Cost (EUR) | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Paired Speaker** | Hikvision IP Speaker (e.g., DS-PA2A or later equivalent) with ONVIF/ISAPI support | €60–€120 | Direct deterrent: plays targeted, volume-controlled spoken warnings during Noise Events. |
+| **Paired Camera** | Hikvision ONVIF camera with ISAPI and optional strobe/siren (e.g., AcuSense DS-2CD2xxxG2-IU/SL) | €60–€150 | Recording Trigger + Event Bookmark; optional Siren for high-risk outdoor zones. |
+
+> Note: The Paired Speaker is the preferred V1 deterrent (see `docs/research/2026-08-05-neighbor-notification-camera-vs-speaker.md`). The camera Siren is an optional secondary deterrent for high-risk outdoor zones.
 
 ## Wiring Diagram (I2S Connection)
 

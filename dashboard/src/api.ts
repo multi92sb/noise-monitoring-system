@@ -76,6 +76,20 @@ export type CameraCredentials = {
   password: string;
 };
 
+export interface PairedSpeaker {
+  speaker_id: string;
+  name: string;
+  vendor: string;
+  model: string;
+  host: string;
+  status: 'pending' | 'paired' | 'failed' | 'degraded';
+}
+
+export type SpeakerCredentials = {
+  username: string;
+  password: string;
+};
+
 // Config API URL
 const API_URL = import.meta.env.VITE_API_URL || "";
 
@@ -83,6 +97,7 @@ const API_URL = import.meta.env.VITE_API_URL || "";
 const STORAGE_DEVICES = "noise_sentinel_devices";
 const STORAGE_ALERTS = "noise_sentinel_alerts";
 const STORAGE_CAMERAS = "noise_sentinel_cameras";
+const STORAGE_SPEAKERS = "noise_sentinel_speakers";
 
 const DEFAULT_ALERT_CONFIG = {
   alert_enabled: true,
@@ -398,6 +413,55 @@ export const api = {
       return;
     }
     await fetch(`${API_URL}/devices/${deviceId}/cameras/${cameraId}`, { method: "DELETE" });
+  },
+
+  // 6. Paired Speaker registry
+  getSpeakers: async (deviceId: string): Promise<PairedSpeaker[]> => {
+    if (!API_URL) {
+      const all = getLocalStorageData<Record<string, PairedSpeaker[]>>(STORAGE_SPEAKERS, {});
+      return all[deviceId] || [];
+    }
+    const res = await fetch(`${API_URL}/devices/${deviceId}/speakers`);
+    return res.json();
+  },
+
+  pairSpeaker: async (
+    deviceId: string,
+    speaker: Omit<PairedSpeaker, 'status'> & SpeakerCredentials
+  ): Promise<PairedSpeaker> => {
+    if (!API_URL) {
+      const all = getLocalStorageData<Record<string, PairedSpeaker[]>>(STORAGE_SPEAKERS, {});
+      const devices = all[deviceId] || [];
+      const { username, password, ...metadata } = speaker;
+      // Store metadata only; credentials are delivered to the Device via config channel.
+      const pending: PairedSpeaker = { ...metadata, status: 'pending' };
+      const existing = devices.findIndex(s => s.speaker_id === speaker.speaker_id);
+      if (existing >= 0) {
+        devices[existing] = pending;
+      } else {
+        devices.push(pending);
+      }
+      all[deviceId] = devices;
+      localStorage.setItem(STORAGE_SPEAKERS, JSON.stringify(all));
+      return pending;
+    }
+    const res = await fetch(`${API_URL}/devices/${deviceId}/speakers`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: jsonStringify(speaker)
+    });
+    return res.json();
+  },
+
+  unpairSpeaker: async (deviceId: string, speakerId: string): Promise<void> => {
+    if (!API_URL) {
+      const all = getLocalStorageData<Record<string, PairedSpeaker[]>>(STORAGE_SPEAKERS, {});
+      const devices = all[deviceId] || [];
+      all[deviceId] = devices.filter(s => s.speaker_id !== speakerId);
+      localStorage.setItem(STORAGE_SPEAKERS, JSON.stringify(all));
+      return;
+    }
+    await fetch(`${API_URL}/devices/${deviceId}/speakers/${speakerId}`, { method: "DELETE" });
   }
 };
 

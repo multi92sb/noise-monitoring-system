@@ -21,8 +21,16 @@ The Device operating with one or more Paired Cameras, unlocking camera-dependent
 _Avoid_: pro mode, video mode
 
 **Siren**:
-The Paired Camera's own deterrent hardware — built-in siren/strobe or an external siren wired to the camera's alarm output — activated over the network. Never hardware on the Device.
+A camera-based deterrent — the Paired Camera's own built-in siren/strobe or an external siren wired to the camera's alarm output — activated over the network. Never hardware on the Device.
 _Avoid_: device siren, built-in siren, alarm box
+
+**Paired Speaker**:
+A customer-owned network speaker (e.g., Hikvision IP speaker) that the Device connects to over the customer's network to play pre-recorded or text-to-speech warnings during a Noise Event. Optional — a Device may have zero Paired Speakers. A Paired Speaker is the preferred direct deterrent in V1 because it is more targeted and less privacy-intrusive than a camera Siren.
+_Avoid_: device speaker, built-in speaker, alarm speaker
+
+**Deterrent**:
+Any network-activated warning action that may be directed at the people making the noise: a Paired Speaker announcement or a Paired Camera Siren/strobe. The Device itself never emits a Deterrent.
+_Avoid_: device alarm, built-in alert, local buzzer
 
 **Noise Event**:
 A sustained breach of a configured dBA threshold detected by the Device, with a precise start/end timestamp.

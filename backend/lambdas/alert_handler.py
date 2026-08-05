@@ -62,7 +62,8 @@ def lambda_handler(event, context):
                 'quiet_hours_active': quiet_hours_active,
                 'sound_class': sound_class,
                 'timestamp': timestamp,
-                'status': 'active'
+                'status': 'active',
+                'deterrent_actions': []
             }
         )
         print(f"Log event saved for {device_id}")
