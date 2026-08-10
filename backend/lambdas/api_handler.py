@@ -105,7 +105,28 @@ def lambda_handler(event, context):
             camera_id = path_parameters.get('cameraId')
             return delete_camera(device_id, camera_id)
 
-        # Route 6: Device config command polling
+        # Route 6: Speaker pairing routes
+        elif path.endswith("/speakers") and http_method == "GET":
+            device_id = path_parameters.get('id')
+            return get_speakers(device_id)
+
+        elif path.endswith("/speakers") and http_method == "POST":
+            device_id = path_parameters.get('id')
+            body = json.loads(event.get('body', '{}'))
+            return create_speaker(device_id, body)
+
+        elif re.match(r"^/devices/[^/]+/speakers/[^/]+/test-connect$", path) and http_method == "POST":
+            device_id = path_parameters.get('id')
+            speaker_id = path_parameters.get('speakerId')
+            body = json.loads(event.get('body', '{}'))
+            return report_speaker_test_connect(device_id, speaker_id, body)
+
+        elif re.match(r"^/devices/[^/]+/speakers/[^/]+$", path) and http_method == "DELETE":
+            device_id = path_parameters.get('id')
+            speaker_id = path_parameters.get('speakerId')
+            return delete_speaker(device_id, speaker_id)
+
+        # Route 7: Device config command polling
         elif re.match(r"^/devices/[^/]+/commands$", path) and http_method == "GET":
             device_id = path_parameters.get('id')
             return get_device_commands(device_id)
@@ -247,11 +268,12 @@ def normalize_device(item):
 
 def normalize_alert(item):
     """
-    Adds sound_class default to older event records without requiring a table migration.
+    Adds sound_class and deterrent_actions defaults to older event records without requiring a table migration.
     """
     normalized = dict(item)
     normalized.setdefault("sound_class", "unknown")
     normalized.setdefault("bookmarks", [])
+    normalized.setdefault("deterrent_actions", [])
     return normalized
 
 def normalize_bookmark(item):
@@ -424,6 +446,110 @@ def normalize_camera(item):
         "vendor": item.get("vendor"),
         "model": item.get("model"),
         "x_addr": item.get("x_addr"),
+        "status": item.get("status", "unknown")
+    }
+    return normalized
+
+# ----------------------------------------------------
+# Paired Speaker Registry
+# ----------------------------------------------------
+
+def get_speakers(device_id):
+    """Returns Paired Speaker metadata for a device (credentials are never returned)."""
+    if not device_id:
+        return build_response(400, {"error": "Missing device ID"})
+
+    pk = f"DEVICE#{device_id}"
+    response = table.query(
+        KeyConditionExpression=Key('PK').eq(pk) & Key('SK').begins_with("SPEAKER#")
+    )
+    speakers = [normalize_speaker(item) for item in response.get('Items', [])]
+    return build_response(200, speakers)
+
+def create_speaker(device_id, body):
+    """Pair a speaker: store metadata, queue credentials to the Device via config channel."""
+    if not device_id:
+        return build_response(400, {"error": "Missing device ID"})
+
+    required = ['speaker_id', 'name', 'host']
+    missing = [field for field in required if field not in body]
+    if missing:
+        return build_response(400, {"error": f"Missing required fields: {', '.join(missing)}"})
+
+    speaker_id = body['speaker_id']
+    pk = f"DEVICE#{device_id}"
+
+    # Metadata only — credentials are never persisted in the cloud database
+    table.put_item(
+        Item={
+            'PK': pk,
+            'SK': f"SPEAKER#{speaker_id}",
+            'speaker_id': speaker_id,
+            'name': body['name'],
+            'vendor': body.get('vendor', 'Hikvision'),
+            'model': body.get('model', ''),
+            'host': body['host'],
+            'status': 'pending'
+        }
+    )
+
+    # Credentials travel over the encrypted device-config channel only
+    _put_command(device_id, "pair_speaker", {
+        "speaker_id": speaker_id,
+        "host": body['host'],
+        "username": body.get('username', ''),
+        "password": body.get('password', '')
+    })
+
+    speaker = {
+        "speaker_id": speaker_id,
+        "name": body['name'],
+        "vendor": body.get('vendor', 'Hikvision'),
+        "model": body.get('model', ''),
+        "host": body['host'],
+        "status": "pending"
+    }
+    return build_response(201, speaker)
+
+def delete_speaker(device_id, speaker_id):
+    """Unpair a speaker: remove cloud metadata and Device-side credentials."""
+    if not device_id or not speaker_id:
+        return build_response(400, {"error": "Missing device ID or speaker ID"})
+
+    pk = f"DEVICE#{device_id}"
+    table.delete_item(Key={'PK': pk, 'SK': f"SPEAKER#{speaker_id}"})
+    _put_command(device_id, "unpair_speaker", {"speaker_id": speaker_id})
+    return build_response(200, {"status": "deleted", "speaker_id": speaker_id})
+
+def report_speaker_test_connect(device_id, speaker_id, body):
+    """The Device reports the outcome of a speaker test-connect."""
+    if not device_id or not speaker_id:
+        return build_response(400, {"error": "Missing device ID or speaker ID"})
+
+    pk = f"DEVICE#{device_id}"
+    sk = f"SPEAKER#{speaker_id}"
+    success = bool(body.get('success', False))
+    status = "paired" if success else "failed"
+
+    table.update_item(
+        Key={'PK': pk, 'SK': sk},
+        UpdateExpression="SET #status = :status, test_connect_reason = :reason",
+        ExpressionAttributeNames={'#status': 'status'},
+        ExpressionAttributeValues={
+            ':status': status,
+            ':reason': str(body.get('reason', ''))
+        }
+    )
+    return build_response(200, {"speaker_id": speaker_id, "status": status})
+
+def normalize_speaker(item):
+    """Strip internal fields before returning Paired Speaker metadata."""
+    normalized = {
+        "speaker_id": item.get("speaker_id"),
+        "name": item.get("name"),
+        "vendor": item.get("vendor"),
+        "model": item.get("model"),
+        "host": item.get("host"),
         "status": item.get("status", "unknown")
     }
     return normalized

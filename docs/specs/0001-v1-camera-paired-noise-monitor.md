@@ -11,9 +11,13 @@ Owners of commercial venues (bars, cafés, shops) located next to residential bu
 
 A small audio-only **Device** (ESP32-S3 + microphone, nothing else in the box) mounted near the delivery area continuously measures dBA. On a sustained threshold breach it raises a **Noise Event**, classifies the sound **on the Device** (**Sound Class**: crate banging / talking / car engine starting / *unknown*), and alerts the owner within seconds — before the neighbor complains.
 
-If the venue has cameras, the owner pairs their existing ONVIF camera (**Paired Camera** — no new camera hardware). Every Noise Event then becomes an **Event Bookmark** pointing at the exact footage window in the customer's existing recorder. On Hikvision cameras (the only **Tier 1 Vendor** in V1) the Device additionally fires the camera's own **Siren**/strobe and sends a **Recording Trigger**. Noise Event + Sound Class + Event Bookmark together form **Complaint Evidence** the owner uses to confirm or refute a complaint objectively.
+If the venue has cameras, the owner pairs their existing ONVIF camera (**Paired Camera** — no new camera hardware). Every Noise Event then becomes an **Event Bookmark** pointing at the exact footage window in the customer's existing recorder. On Hikvision cameras (the only **Tier 1 Vendor** in V1) the Device additionally sends a **Recording Trigger**.
 
-Venues without cameras run the same Device in **Audio-Only Mode** (measurement + alerts + reports) and can add a Paired Camera later.
+If the venue wants an on-the-spot warning, the owner pairs a **Paired Speaker** (e.g., Hikvision IP speaker — no new speaker hardware in the Device box). The Device then plays a brief, pre-recorded or text-to-speech announcement on the **Paired Speaker** during a Noise Event. The Paired Speaker is the preferred V1 **Deterrent** because it is targeted and less privacy-intrusive than a camera Siren. The Paired Camera's own **Siren**/strobe remains an optional secondary deterrent for high-risk outdoor zones.
+
+Noise Event + Sound Class + Event Bookmark together form **Complaint Evidence** the owner uses to confirm or refute a complaint objectively.
+
+Venues without cameras or speakers run the same Device in **Audio-Only Mode** (measurement + alerts + reports) and can add a Paired Camera or Paired Speaker later.
 
 ## User Stories
 
@@ -39,8 +43,9 @@ Camera actions:
 12. As a venue owner, I want every Noise Event to create an Event Bookmark with the exact footage window and which Paired Camera holds it, so that I can pull the video in under a minute.
 13. As a venue owner, I want bookmarks to work with any ONVIF camera (it records as it already does), so that I'm not forced into a specific brand.
 14. As a venue owner with a Hikvision camera, I want the Device to send a Recording Trigger when a Noise Event starts, so that the event is explicitly marked/recorded even if the camera wasn't recording then.
-15. As a venue owner with a Hikvision camera that has a siren/strobe, I want to configure the Siren to activate on Noise Events (minimum level, active hours, max duration, cooldown), so that disturbances are deterred on the spot.
-16. As a venue owner, I want camera actions to keep working when the internet is down (the Device talks to the camera over LAN), so that a Wi-Fi outage doesn't disable deterrence.
+15. As a venue owner with a Paired Speaker, I want to configure the Speaker to activate on Noise Events (minimum level, active hours, max duration, cooldown, message, volume), so that disturbances are deterred on the spot with a spoken warning.
+16. As a venue owner with a Hikvision camera that has a siren/strobe, I want to optionally configure the Siren to activate on Noise Events (minimum level, active hours, max duration, cooldown), so that high-risk outdoor zones get a stronger deterrent.
+17. As a venue owner, I want camera and speaker actions to keep working when the internet is down (the Device talks to them over LAN), so that a Wi-Fi outage doesn't disable deterrence.
 17. As a venue owner, I want clear dashboard feedback when a Paired Camera stops responding, so that I can fix it before an incident.
 
 Evidence & reports:
@@ -57,20 +62,21 @@ Audio-Only Mode:
 Ops & safety:
 
 23. As a venue owner, I want the Device to buffer telemetry during internet outages and backfill afterwards, so that my history has no gaps.
-24. As a venue owner, I want the Device to receive config updates (thresholds, siren rules, camera credentials) from the dashboard without physical access.
-25. As a venue owner, I want the Siren to have a hard max duration and cooldown, so that a fault can't blare all night and create the very problem I'm trying to prevent.
+24. As a venue owner, I want the Device to receive config updates (thresholds, deterrent rules, camera credentials, speaker credentials) from the dashboard without physical access.
+25. As a venue owner, I want the Speaker and Siren to have a hard max duration and cooldown, so that a fault can't blare all night and create the very problem I'm trying to prevent.
 26. As a venue owner, I want classification to run on the Device with raw audio never leaving it, so that I can honestly state that no conversations are recorded or uploaded.
 
 ## Implementation Decisions
 
-- **Firmware camera module** (new): ONVIF WS-Discovery client, minimal ONVIF device-service probing, and a Hikvision ISAPI client implementing two actions — Siren/strobe activation (with explicit deactivation / max-duration) and Recording Trigger. All camera traffic is Device→camera over LAN; the cloud never contacts cameras (ADR-0001).
-- **Credential flow**: camera credentials are entered in the dashboard, delivered to the Device over the existing encrypted device-config channel (AWS IoT Core), stored on the Device, and used only from the Device. The cloud database stores only camera metadata (identifier, discovered capabilities, pairing status) — not credentials.
-- **Siren rules engine runs on the Device** (threshold + active hours + max duration + cooldown), configured from the dashboard; firing never depends on cloud connectivity. Every Siren activation/deactivation is logged on the Noise Event.
+- **Firmware camera module** (new): ONVIF WS-Discovery client, minimal ONVIF device-service probing, and a Hikvision ISAPI client implementing Recording Trigger and optional Siren/strobe activation. All camera traffic is Device→camera over LAN; the cloud never contacts cameras (ADR-0001).
+- **Firmware speaker module** (new): Hikvision ISAPI client for a Paired Speaker. Supports playing a configured audio file or text-to-speech message with configurable volume, max duration, and cooldown. All speaker traffic is Device→speaker over LAN; the cloud never contacts the speaker directly.
+- **Credential flow**: camera and speaker credentials are entered in the dashboard, delivered to the Device over the existing encrypted device-config channel (AWS IoT Core), stored on the Device, and used only from the Device. The cloud database stores only metadata (identifier, discovered capabilities, pairing status) — not credentials.
+- **Deterrent rules engine runs on the Device** (threshold + active hours + max duration + cooldown), configured from the dashboard; firing never depends on cloud connectivity. The Device decides whether to fire the Paired Speaker, the camera Siren, or both. Every activation/deactivation is logged on the Noise Event.
 - **On-device classifier** (new firmware module): TFLite Micro, mel-spectrogram features, classes `crate_banging | talking | car_engine_starting | unknown`. Emits a Sound Class label attached to the Noise Event payload; never gates alerting (ADR-0002). Model training is an offline Python pipeline; the artefact is a versioned model blob compiled into firmware.
-- **Backend additions**: Paired Camera registry (device ↔ cameras, capabilities, status); Noise Event enrichment with Sound Class; Event Bookmark records (event time window + camera reference + where-to-view instructions). The cloud ingests and proxies **no video and no audio** — footage stays in the customer's recorder; the dashboard tells the owner exactly where and when to look.
-- **Dashboard additions**: camera pairing/management screens; Sound Class on event lists and alerts; Complaint Evidence view per event; Siren rules configuration. Existing measurement/alert/report screens unchanged.
-- **Schema (DynamoDB)**: new Paired Camera items keyed by device; Noise Event items extended with `soundClass`, bookmark references, and a siren action log. **API**: camera CRUD + pairing-test endpoint; event endpoints gain the evidence projection.
-- **Failure semantics**: if a Paired Camera is unreachable, the Device retries with backoff, marks the camera degraded in the dashboard, and continues Audio-Only behaviour uninterrupted; Siren failures surface in camera health.
+- **Backend additions**: Paired Camera registry and Paired Speaker registry (device ↔ accessories, capabilities, status); Noise Event enrichment with Sound Class; Event Bookmark records (event time window + camera reference + where-to-view instructions). The cloud ingests and proxies **no video and no audio** — footage stays in the customer's recorder; the dashboard tells the owner exactly where and when to look.
+- **Dashboard additions**: camera and speaker pairing/management screens; Sound Class on event lists and alerts; Complaint Evidence view per event; Deterrent rules configuration. Existing measurement/alert/report screens unchanged.
+- **Schema (DynamoDB)**: new Paired Camera and Paired Speaker items keyed by device; Noise Event items extended with `soundClass`, bookmark references, and a deterrent action log. **API**: camera CRUD + speaker CRUD + pairing-test endpoints; event endpoints gain the evidence projection.
+- **Failure semantics**: if a Paired Camera or Paired Speaker is unreachable, the Device retries with backoff, marks the accessory degraded in the dashboard, and continues Audio-Only behaviour uninterrupted; deterrent failures surface in accessory health.
 
 ## Testing Decisions
 
@@ -78,16 +84,16 @@ A good test exercises external behaviour at an agreed seam, never implementation
 
 - **Firmware — PlatformIO native host-compiled tests** (existing seam): camera-module behaviour against a fake HTTP camera (discovery parsing, ISAPI command formation, retry/backoff, degraded-mode transitions); classifier against golden samples (fixed feature inputs → expected Sound Class); Siren rules engine as pure logic (event + clock + config → fire / expire / cooldown).
 - **Backend — pytest with mock JSON** (existing seam, prior art `test_backend.py`): camera registry CRUD, event enrichment, bookmark/evidence projections, auth as today.
-- **Dashboard — Vitest** (existing seam): parsing/rendering of cameras, Sound Class, evidence view; Siren rules form logic.
-- **Manual validation** (extends `STEP 14` protocol): real Hikvision camera — pairing, Recording Trigger, Siren fires within 5 s of event start, max-duration cutoff honoured; outdoor placement at a delivery area; ±2 dBA reference check unchanged.
+- **Dashboard — Vitest** (existing seam): parsing/rendering of cameras, speakers, Sound Class, evidence view; Deterrent rules form logic.
+- **Manual validation** (extends `STEP 14` protocol): real Hikvision camera — pairing, Recording Trigger; real Hikvision IP speaker — pairing, spoken message fires within 5 s of event start, max-duration cutoff honoured; optional camera Siren/strobe for high-risk outdoor zones; ±2 dBA reference check unchanged.
 
 ## Out of Scope
 
 - Dahua, Reolink, or any non-Hikvision Tier 1 support (universal features only).
 - Cloud-side AI classification; raw audio ever leaving the Device (ADR-0002).
 - Video in the dashboard or cloud: no streaming, no clip upload, no NVR integration.
-- Any new hardware in the Device: relay, siren, speaker, camera (ADR-0001).
-- Voice warnings, mobile apps, LTE backup (`STEP 23` items stay deferred).
+- Any new hardware in the Device: relay, siren, speaker, camera (ADR-0001). External Paired Speakers and Paired Cameras are allowed.
+- Mobile apps, LTE backup (`STEP 23` items stay deferred).
 - Using Sound Class to suppress or gate alerts.
 - Pricing/packaging (camera features included vs. premium tier) — settled before launch, does not block the build.
 

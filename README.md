@@ -39,7 +39,7 @@ cd firmware
 pio run         # Build the firmware binaries
 pio run -t upload  # Flash to the connected ESP32-S3 over USB
 ```
-*Note: Set `SIMULATE_AUDIO` to `1` in `main.cpp` if you want to test the system logs without a physical SPH0645LM4H microphone connected.*
+*Note: Set `SIMULATE_AUDIO` to `1` in `main.cpp` if you want to test the system logs without a physical I2S microphone connected.*
 
 ---
 

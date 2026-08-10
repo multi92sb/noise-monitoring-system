@@ -677,5 +677,155 @@ class TestBackendLambdas(unittest.TestCase):
         self.assertEqual(len(commands), 1)
         self.assertEqual(commands[0]["command"], "pair_camera")
 
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_get_speakers_returns_metadata(self, mock_table):
+        """GET /devices/{id}/speakers returns Paired Speaker metadata only (no credentials)."""
+        mock_table.query.return_value = {
+            "Items": [
+                {
+                    "PK": "DEVICE#sn-123",
+                    "SK": "SPEAKER#spk-1",
+                    "speaker_id": "spk-1",
+                    "name": "Delivery Area Speaker",
+                    "vendor": "Hikvision",
+                    "model": "DS-PA2A",
+                    "host": "192.168.1.50",
+                    "status": "paired"
+                }
+            ]
+        }
+
+        event = {
+            "path": "/devices/sn-123/speakers",
+            "httpMethod": "GET",
+            "pathParameters": {"id": "sn-123"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+        speakers = json.loads(response["body"])
+        self.assertEqual(len(speakers), 1)
+        self.assertEqual(speakers[0]["speaker_id"], "spk-1")
+        self.assertEqual(speakers[0]["status"], "paired")
+        self.assertNotIn("username", speakers[0])
+        self.assertNotIn("password", speakers[0])
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_create_speaker_stores_metadata_not_credentials(self, mock_table):
+        """Pairing a speaker stores metadata in DynamoDB and credentials only in a device command."""
+        event = {
+            "path": "/devices/sn-123/speakers",
+            "httpMethod": "POST",
+            "pathParameters": {"id": "sn-123"},
+            "body": json.dumps({
+                "speaker_id": "spk-1",
+                "name": "Delivery Area Speaker",
+                "vendor": "Hikvision",
+                "model": "DS-PA2A",
+                "host": "192.168.1.50",
+                "username": "admin",
+                "password": "secret123"
+            }),
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 201)
+
+        calls = [call.kwargs["Item"] for call in mock_table.put_item.call_args_list]
+        speaker_items = [c for c in calls if c.get("SK", "").startswith("SPEAKER#")]
+        command_items = [c for c in calls if c.get("SK", "").startswith("COMMAND#")]
+
+        self.assertEqual(len(speaker_items), 1)
+        speaker = speaker_items[0]
+        self.assertEqual(speaker["speaker_id"], "spk-1")
+        self.assertEqual(speaker["status"], "pending")
+        self.assertNotIn("username", speaker)
+        self.assertNotIn("password", speaker)
+
+        self.assertEqual(len(command_items), 1)
+        command = command_items[0]
+        payload = json.loads(command["payload"])
+        self.assertEqual(payload["speaker_id"], "spk-1")
+        self.assertEqual(payload["username"], "admin")
+        self.assertEqual(payload["password"], "secret123")
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_delete_speaker_removes_metadata(self, mock_table):
+        """DELETE /devices/{id}/speakers/{speakerId} removes the speaker registry item."""
+        event = {
+            "path": "/devices/sn-123/speakers/spk-1",
+            "httpMethod": "DELETE",
+            "pathParameters": {"id": "sn-123", "speakerId": "spk-1"},
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+
+        delete_key = mock_table.delete_item.call_args.kwargs["Key"]
+        self.assertEqual(delete_key["PK"], "DEVICE#sn-123")
+        self.assertEqual(delete_key["SK"], "SPEAKER#spk-1")
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_handler_device_reports_speaker_test_connect_result(self, mock_table):
+        """The Device reports speaker test-connect outcome; backend updates speaker status."""
+        event = {
+            "path": "/devices/sn-123/speakers/spk-1/test-connect",
+            "httpMethod": "POST",
+            "pathParameters": {"id": "sn-123", "speakerId": "spk-1"},
+            "body": json.dumps({"success": True, "reason": ""}),
+            "requestContext": {
+                "authorizer": {
+                    "claims": {"custom:org_id": "default_org"}
+                }
+            }
+        }
+
+        response = api_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+
+        update_args = mock_table.update_item.call_args.kwargs
+        self.assertEqual(update_args["Key"]["PK"], "DEVICE#sn-123")
+        self.assertEqual(update_args["Key"]["SK"], "SPEAKER#spk-1")
+        values = update_args["ExpressionAttributeValues"]
+        self.assertEqual(values[":status"], "paired")
+
+    @patch('backend.lambdas.alert_handler.sns')
+    @patch('backend.lambdas.alert_handler.table')
+    def test_alert_handler_initializes_empty_deterrent_actions(self, mock_table, mock_sns):
+        """A Noise Event is created with an empty deterrent_actions array."""
+        mock_table.query.return_value = {
+            "Items": [{"name": "Balcony Node", "alert_phone": ""}]
+        }
+        event = {
+            "device_id": "sn-123",
+            "timestamp": 1782849520,
+            "current_db": 88.5,
+            "duration_minutes": 8,
+            "threshold_config": 76.0,
+            "effective_threshold": 65.0,
+            "quiet_hours_active": True,
+            "sound_class": "crate_banging"
+        }
+
+        response = alert_handler(event, None)
+        self.assertEqual(response["statusCode"], 200)
+        item = mock_table.put_item.call_args.kwargs["Item"]
+        self.assertEqual(item["deterrent_actions"], [])
+
 if __name__ == "__main__":
     unittest.main()

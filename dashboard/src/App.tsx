@@ -4,6 +4,7 @@ import { DeviceGrid } from './components/DeviceGrid';
 import { HistoryChart } from './components/HistoryChart';
 import { AlertSettings } from './components/AlertSettings';
 import { CameraManager } from './components/CameraManager';
+import { SpeakerManager } from './components/SpeakerManager';
 import { EvidenceView } from './components/EvidenceView';
 import { AlertFilters } from './components/AlertFilters';
 import {
@@ -252,6 +253,13 @@ const App: React.FC = () => {
           {selectedDevice && (
             <section>
               <CameraManager deviceId={selectedDevice.id} />
+            </section>
+          )}
+
+          {/* 5b. PAIRED SPEAKER MANAGEMENT */}
+          {selectedDevice && (
+            <section>
+              <SpeakerManager deviceId={selectedDevice.id} />
             </section>
           )}
 

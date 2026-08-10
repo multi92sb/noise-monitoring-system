@@ -13,7 +13,8 @@
 // Define to 1 to simulate sound input instead of reading hardware I2S mic
 #define SIMULATE_AUDIO 0
 
-// Hardware Configuration for SPH0645LM4H Microphone
+// Hardware Configuration for the I2S MEMS microphone (INMP441; SPH0645LM4H is
+// pin- and framing-compatible, so the same config drives either part).
 #define I2S_PORT       I2S_NUM_0
 #define PIN_I2S_SCK    14
 #define PIN_I2S_WS     15
@@ -21,7 +22,10 @@
 
 #define SAMPLE_RATE    32000
 #define BLOCK_SIZE     512    // 16ms of audio per block
-#define CALIBRATION_OFFSET 120.0f 
+// Starting point only: re-measure against a reference SPL meter per microphone
+// part, since sensitivity differs between INMP441 and SPH0645LM4H. Overridable
+// from the cloud config manager (see STEP 04).
+#define CALIBRATION_OFFSET 120.0f
 
 // Captive Portal DNS Port
 #define CAPTIVE_DNS_PORT 53
@@ -124,11 +128,11 @@ void setup() {
     }
 
 #if !SIMULATE_AUDIO
-    // Configure ESP32 I2S driver for SPH0645LM4H microphone
+    // Configure ESP32 I2S driver for the I2S MEMS microphone
     i2s_config_t i2s_config = {};
     i2s_config.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
     i2s_config.sample_rate = SAMPLE_RATE;
-    i2s_config.bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT; // SPH0645 uses 32-bit slot width
+    i2s_config.bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT; // 24-bit data in a 32-bit slot
     i2s_config.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
     i2s_config.communication_format = I2S_COMM_FORMAT_STAND_I2S;
     i2s_config.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
@@ -155,7 +159,7 @@ void setup() {
         Serial.printf("Error: Failed to set I2S pins: %d\n", err);
         while(1);
     }
-    Serial.println("SPH0645LM4H Microphone I2S Initialized.");
+    Serial.println("I2S MEMS Microphone Initialized.");
 #else
     Serial.println("WARNING: Running in AUDIO SIMULATION Mode.");
 #endif
@@ -317,7 +321,7 @@ void handleNotFound() {
 void audioCaptureTask(void* parameter) {
     int16_t samples[BLOCK_SIZE];
 #if !SIMULATE_AUDIO
-    // 32-bit DMA buffer for reading SPH0645 (which sends 24-bit aligned samples)
+    // 32-bit DMA buffer for reading the mic (which sends 24-bit aligned samples)
     int32_t dmaBuffer[BLOCK_SIZE];
     size_t bytesRead = 0;
 #endif
@@ -329,7 +333,7 @@ void audioCaptureTask(void* parameter) {
         if (result == ESP_OK && bytesRead > 0) {
             size_t sampleCount = bytesRead / sizeof(int32_t);
             for (size_t i = 0; i < sampleCount; i++) {
-                // SPH0645LM4H outputs 24-bit MSB-justified PCM.
+                // The mic outputs 24-bit MSB-justified PCM.
                 // Shift right by 16 to keep the top 16-bits as standard signed 16-bit PCM.
                 samples[i] = (int16_t)(dmaBuffer[i] >> 16);
             }

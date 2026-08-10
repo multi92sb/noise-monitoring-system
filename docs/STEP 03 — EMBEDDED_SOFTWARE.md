@@ -3,6 +3,8 @@
 ## Embedded Software Architecture
 The ESP32-S3 firmware is written in C++ using the Arduino core on top of FreeRTOS. This approach lets us leverage massive community libraries for faster shipping.
 
+Target board is an ESP32-S3-WROOM-1 dual-Type-C core board, N16R8 preferred (see `STEP 02 — HARDWARE.md`). Two board-specific constraints shape the build: `Serial` is routed over the S3's **native USB** port (`ARDUINO_USB_CDC_ON_BOOT=1`), and **PSRAM must be explicitly enabled** in `platformio.ini` before the ADR-0002 classifier can be loaded.
+
 ```mermaid
 graph TD
     Sub["I2S Audio Sampler (Task 1 - High Priority)"] --> Queue["Audio Queue"]
