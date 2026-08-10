@@ -49,8 +49,8 @@ Build the first working prototype.
 Tasks:
 
 - Purchase components
-- Assemble ESP32
-- Connect SPH0645LM4H
+- Assemble ESP32-S3 (flash/monitor via the native USB-C port)
+- Connect I2S MEMS microphone (INMP441)
 - Test power supply
 - Test Wi-Fi
 - Build enclosure
@@ -248,8 +248,8 @@ Deliverables:
 
 Hardware
 
-- ESP32-S3
-- SPH0645LM4H
+- ESP32-S3-WROOM-1 dual-Type-C core board (N16R8)
+- INMP441 I2S MEMS microphone
 - Plastic enclosure
 
 Firmware
