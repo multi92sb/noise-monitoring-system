@@ -122,7 +122,7 @@ void test_extract_host_from_x_addr() {
     TEST_ASSERT_EQUAL_STRING("", CameraManager::extractHostFromXAddr("").c_str());
 }
 
-int main(int argc, char** argv) {
+int main() {
     UNITY_BEGIN();
     RUN_TEST(test_build_discovery_probe_is_well_formed);
     RUN_TEST(test_parse_discovery_response_extracts_cameras);

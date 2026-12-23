@@ -1,7 +1,8 @@
 #ifndef AUDIO_PROCESSOR_H
 #define AUDIO_PROCESSOR_H
 
-#include <Arduino.h>
+#include <stddef.h>
+#include <stdint.h>
 
 struct BiquadCoeffs {
     float b0, b1, b2;

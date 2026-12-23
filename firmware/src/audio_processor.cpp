@@ -15,29 +15,11 @@ void AudioProcessor::init() {
         _states[i].y2 = 0.0f;
     }
 
-    // A-weighting IIR filter coefficients for Fs = 32000 Hz
-    // Bilinear transform approximation of IEC 61672-1 A-weighting curves
-    
-    // Biquad Stage 0 (High pass poles / zeros at zero)
-    _coeffs[0].b0 = 0.3547f;
-    _coeffs[0].b1 = -0.7094f;
-    _coeffs[0].b2 = 0.3547f;
-    _coeffs[0].a1 = -1.6145f;
-    _coeffs[0].a2 = 0.6558f;
-
-    // Biquad Stage 1 (Bandpass poles)
-    _coeffs[1].b0 = 1.0f;
-    _coeffs[1].b1 = 2.0f;
-    _coeffs[1].b2 = 1.0f;
-    _coeffs[1].a1 = -1.8251f;
-    _coeffs[1].a2 = 0.8315f;
-
-    // Biquad Stage 2 (Low pass poles)
-    _coeffs[2].b0 = 1.0f;
-    _coeffs[2].b1 = 0.0f;
-    _coeffs[2].b2 = -1.0f;
-    _coeffs[2].a1 = -0.1983f;
-    _coeffs[2].a2 = 0.0984f;
+    // 32 kHz matched-z A-weighting approximation. The final numerator
+    // compensates high-frequency warping, and gain is normalized at 1 kHz.
+    _coeffs[0] = {0.80834747f, -1.61669493f, 0.80834747f, -1.99192713f, 0.99194342f};
+    _coeffs[1] = {1.0f, -2.0f, 1.0f, -1.84421133f, 0.84703229f};
+    _coeffs[2] = {1.0f, 0.18f, 0.0f, -0.18246777f, 0.00832362f};
 }
 
 void AudioProcessor::setCalibrationOffset(float offset) {

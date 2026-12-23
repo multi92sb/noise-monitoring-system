@@ -1,6 +1,6 @@
 #include <unity.h>
 #include <string>
-#include "../speaker/speaker_manager.h"
+#include "speaker_manager.h"
 
 using namespace speaker;
 

@@ -1,6 +1,7 @@
 import unittest
 import json
 import sys
+import time
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -20,7 +21,46 @@ from backend.lambdas.telemetry_handler import lambda_handler as telemetry_handle
 from backend.lambdas.alert_handler import lambda_handler as alert_handler
 from backend.lambdas.api_handler import lambda_handler as api_handler
 
+
+def api_auth(device_id=None):
+    claims = {"custom:org_id": "default_org"}
+    if device_id:
+        claims["custom:device_id"] = device_id
+    return {"authorizer": {"claims": claims}}
+
 class TestBackendLambdas(unittest.TestCase):
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_api_requires_authentication_and_ownership(self, mock_table):
+        event = {
+            "path": "/devices/sn-123/alerts",
+            "httpMethod": "GET",
+            "pathParameters": {"proxy": "devices/sn-123/alerts"},
+        }
+        self.assertEqual(api_handler(event, None)["statusCode"], 401)
+        mock_table.get_item.assert_not_called()
+
+        event["requestContext"] = api_auth()
+        mock_table.get_item.return_value = {}
+        self.assertEqual(api_handler(event, None)["statusCode"], 404)
+        mock_table.get_item.assert_called_once_with(
+            Key={"PK": "ORG#default_org", "SK": "DEVICE#sn-123"},
+            ConsistentRead=True, ProjectionExpression="PK"
+        )
+        mock_table.query.assert_not_called()
+
+    @patch('backend.lambdas.api_handler.table')
+    def test_commands_reject_dashboard_and_other_device_identities(self, mock_table):
+        for identity in (None, "sn-other"):
+            with self.subTest(identity=identity):
+                event = {
+                    "path": "/devices/sn-123/commands",
+                    "httpMethod": "GET",
+                    "requestContext": api_auth(identity),
+                }
+                self.assertEqual(api_handler(event, None)["statusCode"], 403)
+        mock_table.assert_not_called()
+        mock_table.query.assert_not_called()
 
     def test_telemetry_handler_missing_fields(self):
         # Trigger event missing required device_id
@@ -28,6 +68,25 @@ class TestBackendLambdas(unittest.TestCase):
         response = telemetry_handler(event, None)
         self.assertEqual(response["statusCode"], 400)
         self.assertIn("Missing required fields", response["body"])
+
+    @patch('backend.lambdas.telemetry_handler.table')
+    def test_telemetry_concurrent_initialization_keeps_both_readings(self, mock_table):
+        conflict = MockClientError({
+            "Error": {"Code": "ConditionalCheckFailedException", "Message": "condition failed"}
+        })
+        mock_table.update_item.side_effect = [conflict, {}]
+        mock_table.put_item.side_effect = conflict
+        event = {"device_id": "sn-123", "timestamp": 1782848920, "avg_db": 60.51, "peak_db": 75.22}
+
+        self.assertEqual(telemetry_handler(event, None)["statusCode"], 200)
+        first, retry = mock_table.update_item.call_args_list
+        self.assertEqual(first, retry)
+        self.assertEqual(retry.kwargs["ExpressionAttributeValues"], {
+            ":avg": Decimal("60.5"), ":peak": Decimal("75.2")
+        })
+        item = mock_table.put_item.call_args.kwargs["Item"]
+        self.assertIn(Decimal("60.5"), item["avg_db_array"])
+        self.assertEqual(mock_table.put_item.call_args.kwargs["ConditionExpression"], "attribute_not_exists(PK)")
 
     def test_alert_handler_missing_fields(self):
         # Trigger event missing timestamp
@@ -110,7 +169,8 @@ class TestBackendLambdas(unittest.TestCase):
                 "quiet_hours_start": "22:00",
                 "quiet_hours_end": "07:00",
                 "quiet_hours_db_threshold": 65
-            })
+            }),
+            "requestContext": api_auth()
         }
 
         response = api_handler(event, None)
@@ -131,7 +191,8 @@ class TestBackendLambdas(unittest.TestCase):
                 "quiet_hours_start": "22:00",
                 "quiet_hours_end": "07:00",
                 "quiet_hours_db_threshold": 65
-            })
+            }),
+            "requestContext": api_auth()
         }
 
         response = api_handler(event, None)
@@ -152,7 +213,8 @@ class TestBackendLambdas(unittest.TestCase):
                 "quiet_hours_start": "25:00",
                 "quiet_hours_end": "07:00",
                 "quiet_hours_db_threshold": 65
-            })
+            }),
+            "requestContext": api_auth()
         }
 
         response = api_handler(event, None)
@@ -607,11 +669,7 @@ class TestBackendLambdas(unittest.TestCase):
                     }
                 ]
             }),
-            "requestContext": {
-                "authorizer": {
-                    "claims": {"custom:org_id": "default_org"}
-                }
-            }
+            "requestContext": api_auth("sn-123")
         }
 
         response = api_handler(event, None)
@@ -628,13 +686,9 @@ class TestBackendLambdas(unittest.TestCase):
         event = {
             "path": "/devices/sn-123/cameras/cam-1/test-connect",
             "httpMethod": "POST",
-            "pathParameters": {"id": "sn-123", "cameraId": "cam-1"},
+            "pathParameters": {"proxy": "devices/sn-123/cameras/cam-1/test-connect"},
             "body": json.dumps({"success": True, "reason": ""}),
-            "requestContext": {
-                "authorizer": {
-                    "claims": {"custom:org_id": "default_org"}
-                }
-            }
+            "requestContext": api_auth("sn-123")
         }
 
         response = api_handler(event, None)
@@ -655,20 +709,19 @@ class TestBackendLambdas(unittest.TestCase):
                     "PK": "DEVICE#sn-123",
                     "SK": "COMMAND#1782849520000",
                     "command": "pair_camera",
-                    "payload": json.dumps({"camera_id": "cam-1", "username": "admin"})
-                }
+                    "payload": json.dumps({"camera_id": "cam-1", "username": "admin"}),
+                    "expires_at": int(time.time()) + 60,
+                },
+                {"command": "expired", "expires_at": 1},
+                {"command": "legacy-without-expiry"},
             ]
         }
 
         event = {
             "path": "/devices/sn-123/commands",
             "httpMethod": "GET",
-            "pathParameters": {"id": "sn-123"},
-            "requestContext": {
-                "authorizer": {
-                    "claims": {"custom:org_id": "default_org"}
-                }
-            }
+            "pathParameters": {"proxy": "devices/sn-123/commands"},
+            "requestContext": api_auth("sn-123")
         }
 
         response = api_handler(event, None)
@@ -788,11 +841,7 @@ class TestBackendLambdas(unittest.TestCase):
             "httpMethod": "POST",
             "pathParameters": {"id": "sn-123", "speakerId": "spk-1"},
             "body": json.dumps({"success": True, "reason": ""}),
-            "requestContext": {
-                "authorizer": {
-                    "claims": {"custom:org_id": "default_org"}
-                }
-            }
+            "requestContext": api_auth("sn-123")
         }
 
         response = api_handler(event, None)
