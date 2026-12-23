@@ -5,6 +5,18 @@ Thumbs.db
 *.tmp
 *.bak
 
+# Local credentials and provisioning files
+.env
+.env.*
+!.env.example
+!.env.*.example
+.aws/
+*.pem
+*.key
+*.p12
+*.pfx
+*.pkcs12
+
 # Firmware / PlatformIO
 .pio/
 .vscode/
@@ -39,10 +51,11 @@ dashboard/.env.*.local
 
 # Terraform
 .terraform/
-*.tfstate
-*.tfstate.backup
+*.tfstate*
+*.tfplan
 .terraform.lock.hcl
-terraform.tfvars
+*.tfvars
+*.tfvars.json
 override.tf
 override.tf.json
 *._override.tf

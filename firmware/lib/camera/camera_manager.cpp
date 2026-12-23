@@ -1,6 +1,7 @@
 #include "camera_manager.h"
 #include <sstream>
 #include <cstdio>
+#include <cstring>
 
 namespace camera {
 
@@ -30,7 +31,7 @@ std::vector<PairedCamera> CameraManager::parseDiscoveryResponse(const std::strin
         std::size_t end = response_xml.find("</ProbeMatch>", pos);
         if (end == std::string::npos) break;
 
-        std::string match = response_xml.substr(pos, end - pos + strlen("</ProbeMatch>"));
+        std::string match = response_xml.substr(pos, end - pos + std::strlen("</ProbeMatch>"));
         PairedCamera cam;
 
         if (extractXmlValue(match, "Address", cam.camera_id)) {

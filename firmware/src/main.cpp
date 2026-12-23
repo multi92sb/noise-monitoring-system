@@ -293,7 +293,7 @@ void handlePortalSubmit() {
         successHtml += "<meta name='viewport' content='width=device-width, initial-scale=1.0'>";
         successHtml += "<style>body { font-family: -apple-system, sans-serif; background: #0f172a; color: #f8fafc; text-align: center; padding-top: 50px; }</style>";
         successHtml += "</head><body>";
-        successHtml += "<h2>Setup Completed!</h2><p>Device is rebooting and connecting to '" + ssid + "'.</p>";
+        successHtml += "<h2>Setup Completed!</h2><p>Device is rebooting and connecting to Wi-Fi.</p>";
         successHtml += "<p>You can close this page now.</p>";
         successHtml += "</body></html>";
 

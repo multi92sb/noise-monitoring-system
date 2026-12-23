@@ -32,6 +32,11 @@ resource "aws_dynamodb_table" "single_table" {
   hash_key     = "PK"
   range_key    = "SK"
 
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+
   attribute {
     name = "PK"
     type = "S"
@@ -103,7 +108,7 @@ resource "aws_iam_policy" "lambda_policy" {
           "dynamodb:Query",
           "dynamodb:Scan"
         ]
-        Effect   = "Allow"
+        Effect = "Allow"
         Resource = [
           aws_dynamodb_table.single_table.arn,
           "${aws_dynamodb_table.single_table.arn}/index/*"
@@ -245,7 +250,24 @@ resource "aws_api_gateway_method" "proxy_any" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
   resource_id   = aws_api_gateway_resource.proxy.id
   http_method   = "ANY"
-  authorization = "NONE" # Cognito integration can be mapped here in future
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+resource "aws_api_gateway_authorizer" "cognito" {
+  name                           = "noise-monitoring-cognito"
+  rest_api_id                    = aws_api_gateway_rest_api.api.id
+  type                           = "COGNITO_USER_POOLS"
+  provider_arns                  = [var.cognito_user_pool_arn]
+  identity_source                = "method.request.header.Authorization"
+  identity_validation_expression = "^${var.cognito_app_client_id}$"
+}
+
+resource "aws_api_gateway_method" "proxy_options" {
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.proxy.id
+  http_method   = "OPTIONS"
+  authorization = "NONE"
 }
 
 resource "aws_api_gateway_integration" "lambda_integration" {
@@ -257,10 +279,32 @@ resource "aws_api_gateway_integration" "lambda_integration" {
   uri                     = aws_lambda_function.api_handler.invoke_arn
 }
 
+resource "aws_api_gateway_integration" "lambda_options" {
+  rest_api_id             = aws_api_gateway_rest_api.api.id
+  resource_id             = aws_api_gateway_resource.proxy.id
+  http_method             = aws_api_gateway_method.proxy_options.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = aws_lambda_function.api_handler.invoke_arn
+}
+
 resource "aws_api_gateway_deployment" "api_deployment" {
-  depends_on  = [aws_api_gateway_integration.lambda_integration]
   rest_api_id = aws_api_gateway_rest_api.api.id
   stage_name  = var.environment
+
+  triggers = {
+    redeployment = sha1(jsonencode([
+      aws_api_gateway_authorizer.cognito,
+      aws_api_gateway_method.proxy_any,
+      aws_api_gateway_integration.lambda_integration,
+      aws_api_gateway_method.proxy_options,
+      aws_api_gateway_integration.lambda_options
+    ]))
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_lambda_permission" "apigw_lambda_permission" {

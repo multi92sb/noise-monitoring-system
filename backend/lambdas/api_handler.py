@@ -36,60 +36,90 @@ def lambda_handler(event, context):
     Exposes REST routes for the React Web Dashboard to interact with.
     Authorizes tenants using Cognito JWT claims.
     """
-    print(f"API Request Event: {json.dumps(event)}")
-    
     path = event.get('path', '')
     http_method = event.get('httpMethod', '')
-    headers = event.get('headers', {}) or {}
     query_params = event.get('queryStringParameters', {}) or {}
-    path_parameters = event.get('pathParameters', {}) or {}
-    
-    # Extract Organization (Tenant) ID from Cognito JWT context
-    # Falls back to 'default_org' for simple sandboxed developer testing
+    path_parameters = {}
+    # API Gateway's greedy proxy provides only the path parameter named 'proxy'.
+    segments = path.strip('/').split('/')
+    if len(segments) >= 2 and segments[0] == 'devices':
+        path_parameters['id'] = segments[1]
+        if len(segments) >= 4 and segments[2] in ('cameras', 'speakers'):
+            parameter = 'cameraId' if segments[2] == 'cameras' else 'speakerId'
+            path_parameters[parameter] = segments[3]
+
     request_context = event.get('requestContext', {}) or {}
     authorizer = request_context.get('authorizer', {}) or {}
     claims = authorizer.get('claims', {}) or {}
-    org_id = claims.get('custom:org_id') or claims.get('cognito:username') or 'default_org'
-    
-    print(f"Executing request for Tenant Org: {org_id}")
+    if http_method == 'OPTIONS':
+        return build_response(200, {})
+    if not claims:
+        return build_response(401, {"error": "Authentication required"})
+
+    org_id = claims.get('custom:org_id')
+    if not org_id:
+        return build_response(403, {"error": "Organization membership required"})
+
+    device_id = path_parameters.get('id')
+    resource = tuple(segments[2:])
+    route = (http_method, resource)
+    is_device_route = bool(device_id) and (
+        route in {('GET', ('commands',)), ('POST', ('cameras', 'discovery-result'))}
+        or (http_method == 'POST' and len(resource) == 3
+            and resource[0] in ('cameras', 'speakers') and resource[2] == 'test-connect')
+    )
+    device_identity = claims.get('custom:device_id')
+    if is_device_route and (not device_identity or device_identity != device_id):
+        return build_response(403, {"error": "Device authentication required"})
+    if device_identity and not is_device_route:
+        return build_response(403, {"error": "Dashboard authentication required"})
 
     try:
+        if device_id and not table.get_item(
+            Key={'PK': f'ORG#{org_id}', 'SK': f'DEVICE#{device_id}'},
+            ConsistentRead=True,
+            ProjectionExpression='PK'
+        ).get('Item'):
+            return build_response(404, {"error": "Device not found"})
+
         # Route 1: GET /devices
         if path == "/devices" and http_method == "GET":
             return get_devices(org_id)
             
         # Route 2: PUT /devices/{id}
-        elif path.startswith("/devices/") and http_method == "PUT":
+        if not device_id:
+            return build_response(404, {"error": "Endpoint not found"})
+        if route == ('PUT', ()):
             device_id = path_parameters.get('id')
             body = json.loads(event.get('body', '{}'))
             return update_device(org_id, device_id, body)
             
         # Route 3: GET /devices/{id}/history
-        elif path.endswith("/history") and http_method == "GET":
+        elif route == ('GET', ('history',)):
             device_id = path_parameters.get('id')
             date_str = query_params.get('date', datetime_now_str())
             return get_device_history(device_id, date_str)
             
         # Route 4: GET /devices/{id}/alerts
-        elif path.endswith("/alerts") and http_method == "GET":
+        elif route == ('GET', ('alerts',)):
             device_id = path_parameters.get('id')
             return get_device_alerts(device_id)
 
         # Route 5: Camera pairing routes
-        elif path.endswith("/cameras/discover") and http_method == "POST":
+        elif route == ('POST', ('cameras', 'discover',)):
             device_id = path_parameters.get('id')
             return request_camera_discovery(device_id)
 
-        elif path.endswith("/cameras/discovery-result") and http_method == "POST":
+        elif route == ('POST', ('cameras', 'discovery-result',)):
             device_id = path_parameters.get('id')
             body = json.loads(event.get('body', '{}'))
             return receive_discovery_result(device_id, body)
 
-        elif path.endswith("/cameras") and http_method == "GET":
+        elif route == ('GET', ('cameras',)):
             device_id = path_parameters.get('id')
             return get_cameras(device_id)
 
-        elif path.endswith("/cameras") and http_method == "POST":
+        elif route == ('POST', ('cameras',)):
             device_id = path_parameters.get('id')
             body = json.loads(event.get('body', '{}'))
             return create_camera(device_id, body)
@@ -106,11 +136,11 @@ def lambda_handler(event, context):
             return delete_camera(device_id, camera_id)
 
         # Route 6: Speaker pairing routes
-        elif path.endswith("/speakers") and http_method == "GET":
+        elif route == ('GET', ('speakers',)):
             device_id = path_parameters.get('id')
             return get_speakers(device_id)
 
-        elif path.endswith("/speakers") and http_method == "POST":
+        elif route == ('POST', ('speakers',)):
             device_id = path_parameters.get('id')
             body = json.loads(event.get('body', '{}'))
             return create_speaker(device_id, body)
@@ -134,8 +164,10 @@ def lambda_handler(event, context):
         # Catch-All
         return build_response(404, {"error": f"Endpoint not found: {http_method} {path}"})
 
+    except (json.JSONDecodeError, TypeError):
+        return build_response(400, {"error": "Invalid request body"})
     except Exception as e:
-        print(f"Internal error processing API request: {str(e)}")
+        print(f"API request failed: {type(e).__name__}")
         return build_response(500, {"error": "Internal server error"})
 
 # ----------------------------------------------------
@@ -356,7 +388,7 @@ def create_camera(device_id, body):
     camera_id = body['camera_id']
     pk = f"DEVICE#{device_id}"
 
-    # Metadata only — credentials are never persisted in the cloud database
+    # The pairing record contains metadata only.
     table.put_item(
         Item={
             'PK': pk,
@@ -370,7 +402,7 @@ def create_camera(device_id, body):
         }
     )
 
-    # Credentials travel over the encrypted device-config channel only
+    # The authenticated device consumes credentials from the short-lived command.
     _put_command(device_id, "pair_camera", {
         "camera_id": camera_id,
         "x_addr": body['x_addr'],
@@ -428,13 +460,14 @@ def get_device_commands(device_id):
     response = table.query(
         KeyConditionExpression=Key('PK').eq(pk) & Key('SK').begins_with("COMMAND#")
     )
+    now = int(time.time())
     commands = [
         {
             "command": item.get("command"),
             "payload": item.get("payload", "{}"),
             "timestamp": item.get("SK", "").replace("COMMAND#", "")
         }
-        for item in response.get('Items', [])
+        for item in response.get('Items', []) if item.get('expires_at', 0) > now
     ]
     return build_response(200, commands)
 
@@ -479,7 +512,7 @@ def create_speaker(device_id, body):
     speaker_id = body['speaker_id']
     pk = f"DEVICE#{device_id}"
 
-    # Metadata only — credentials are never persisted in the cloud database
+    # The pairing record contains metadata only.
     table.put_item(
         Item={
             'PK': pk,
@@ -493,7 +526,7 @@ def create_speaker(device_id, body):
         }
     )
 
-    # Credentials travel over the encrypted device-config channel only
+    # The authenticated device consumes credentials from the short-lived command.
     _put_command(device_id, "pair_speaker", {
         "speaker_id": speaker_id,
         "host": body['host'],
@@ -557,13 +590,15 @@ def normalize_speaker(item):
 def _put_command(device_id, command, payload):
     """Write a device-config command item for the Device to poll."""
     pk = f"DEVICE#{device_id}"
-    sk = f"COMMAND#{int(time.time() * 1000)}"
+    now = time.time()
+    sk = f"COMMAND#{int(now * 1000)}"
     table.put_item(
         Item={
             'PK': pk,
             'SK': sk,
             'command': command,
-            'payload': json.dumps(payload)
+            'payload': json.dumps(payload),
+            'expires_at': int(now) + 900
         }
     )
 
@@ -622,7 +657,7 @@ def coerce_bool(value):
 
 def coerce_threshold(value, field_name):
     threshold = float(value)
-    if threshold < 30 or threshold > 120:
+    if not 30 <= threshold <= 120:
         raise ValueError(f"{field_name} must be between 30 and 120")
     return threshold
 
@@ -635,9 +670,10 @@ def build_response(status_code, body):
         "statusCode": status_code,
         "headers": {
             "Content-Type": "application/json",
+            "Cache-Control": "no-store",
             "Access-Control-Allow-Origin": "*", # CORS enabled for local/web dashboard calls
             "Access-Control-Allow-Headers": "Content-Type,Authorization",
-            "Access-Control-Allow-Methods": "GET,PUT,POST,OPTIONS"
+            "Access-Control-Allow-Methods": "GET,PUT,POST,DELETE,OPTIONS"
         },
         "body": json.dumps(body, cls=DecimalEncoder)
     }

@@ -100,9 +100,9 @@ def lambda_handler(event, context):
                     }
                 }
             )
-            print(f"SMS alert successfully dispatched to {alert_phone}")
+            print("SMS alert successfully dispatched")
         except Exception as e:
-            print(f"Failed to dispatch SMS notification: {str(e)}")
+            print(f"Failed to dispatch SMS notification: {type(e).__name__}")
     else:
         print(f"No alert phone number configured for device: {device_id}")
 
